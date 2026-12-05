@@ -109,10 +109,30 @@ CI는 바뀐 파일에만 Checkstyle과 PMD를 적용하고, 위반이 있으면
 
 | 명령 | 용도 |
 |---|---|
-| `--lottery.admin.grant.member=<회원 외부 ID> --lottery.admin.grant.action=grant\|revoke\|reset-mfa --lottery.admin.grant.reason=<사유>` | 관리자 부여, 회수, 2차 인증 초기화 |
+| `--lottery.admin.grant.member=<회원 외부 ID 또는 google:<구글 사용자 ID>> --lottery.admin.grant.action=grant\|revoke\|reset-mfa --lottery.admin.grant.reason=<사유>` | 관리자 부여, 회수, 2차 인증 초기화. 부여·초기화 뒤 인증 앱 등록 정보(QR, 복구 코드)를 출력에 한 번만 보인다 |
+| `--lottery.admin.grant.member=<같은 값> --lottery.admin.mfa.confirm=<6자리>` | 인증 앱의 첫 코드로 등록을 마친다. 틀리면 종료 코드 1 |
 | `--lottery.secrets.reencrypt.ring=contact\|admin-mfa` | 키를 바꾼 뒤 남은 암호문을 현재 키로 다시 암호화 |
 | `--lottery.restore.replay-journal=true` | 백업 복원 뒤 삭제 기록 재적용 |
 | `--lottery.incident.revoke-sessions=true` | 보안 사고 때 모든 회원 세션 회수 |
+
+## 개인 서버 실행
+
+개인 사용 릴리스([docs/11-personal-release.md](docs/11-personal-release.md))는 Docker Compose로 띄웁니다. 구글 로그인 하나, 허용 목록의 계정만, 당첨 알림은 Discord입니다.
+
+```bash
+cp .env.personal.example .env.personal                 # DB 비밀번호, 백업 위치
+cp config/access.example.yml config/access.yml          # 가입 허용 목록
+cp config/secrets.example.yml config/secrets.yml        # 키(openssl rand -base64 32)
+cp config/integrations.example.yml config/integrations.yml  # Discord 웹훅
+# config/oauth-client.yml에 구글 OAuth 클라이언트 ID와 시크릿
+./gradlew bootJar
+docker compose --env-file .env.personal -f docker-compose.personal.yml up -d --build
+```
+
+- 허용 목록 밖 계정으로 로그인하면 거절 화면에 `google:<ID>`가 나옵니다. 이 값을 `config/access.yml`에 넣고 앱을 다시 띄웁니다.
+- 관리 명령은 `docker compose --env-file .env.personal -f docker-compose.personal.yml run --rm app <명령>`으로 실행합니다. `--rm`을 빼면 인증 앱 등록 정보가 컨테이너 로그에 남습니다.
+- 백업: `scripts/personal/backup.sh`를 cron에 매일 04:30으로 겁니다(DB 덤프와 삭제 기록, 7일치).
+- 복원: `scripts/personal/restore.sh <백업 파일>`. DB를 백업으로 되돌리고 삭제 기록을 다시 적용한 뒤 앱을 띄웁니다.
 
 ## License
 

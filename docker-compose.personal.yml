@@ -1,0 +1,51 @@
+# 개인 사용 릴리스 구성(docs/11-personal-release.md 8절). 앱과 MySQL 8.4를 띄운다.
+#   cp .env.personal.example .env.personal  # 값 채우기
+#   ./gradlew bootJar
+#   docker compose --env-file .env.personal -f docker-compose.personal.yml up -d --build
+# 비밀값은 ./config/*.yml(oauth-client, secrets, integrations, access)에 두고 읽기 전용으로 붙인다.
+# 접속 방식(11 5절, Q-03)을 정하기 전이라 앱은 이 컴퓨터(127.0.0.1)에서만 열린다.
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+    # 포트를 밖에 열지 않는다. 앱 컨테이너에서만 닿는다.
+    volumes:
+      - mysql_data:/var/lib/mysql
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_bin
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$${MYSQL_USER} -p$${MYSQL_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  app:
+    build: .
+    image: lottery-service:personal
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      LOTTERY_RELEASE_MODE: personal
+      LOTTERY_WORKER_ENABLED: "true"
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE}?useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD}
+      LOTTERY_DELETION_JOURNAL_PATH: /data/journal/journal.jsonl
+      LOTTERY_TRUSTED_PROXIES: ${LOTTERY_TRUSTED_PROXIES:-}
+    volumes:
+      - ./config:/app/config:ro
+      - journal:/data/journal
+    ports:
+      - "127.0.0.1:${APP_HOST_PORT:-8080}:8080"
+
+volumes:
+  mysql_data:
+  journal:
