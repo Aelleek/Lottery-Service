@@ -12,12 +12,16 @@ import com.lottery.lottery_service.common.time.SeoulTime;
 import com.lottery.lottery_service.config.ReleaseMode;
 import com.lottery.lottery_service.notification.NotificationTarget;
 import com.lottery.lottery_service.notification.NotificationTargetQuery;
+import com.lottery.lottery_service.pension.domain.PensionNumber;
+import com.lottery.lottery_service.pension.domain.PensionRank;
+import com.lottery.lottery_service.pension.domain.PensionWinning;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -33,8 +37,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 개인 사용 릴리스의 Discord 당첨 알림 job(11 6절, D-067). 결과를 게시한 트랜잭션에서 회차마다 하나 등록되고, 판정이 끝나면 대상 회원마다 한 건씩
- * 보낸다. 보낸 것은 {@code personal_notification}에 남겨 다시 실행해도 두 번 보내지 않는다.
+ * 개인 사용 릴리스의 Discord 당첨 알림 job(11 6절, 12 7절, D-067). 결과를 게시한 트랜잭션에서 복권 종류·회차마다 하나 등록되고, 판정이 끝나면 대상
+ * 회원마다 한 건씩 보낸다. 보낸 것은 {@code personal_notification}에 남겨 다시 실행해도 두 번 보내지 않는다.
  *
  * <ul>
  *   <li>실패하면 1분, 5분, 30분, 그다음 1시간 간격으로 다시 시도한다. 429면 Discord의 {@code Retry-After}를 따른다.
@@ -52,7 +56,7 @@ public class PersonalNotificationJobHandler implements JobHandler {
   /** 로또 종류 값. */
   public static final String LOTTO = "LOTTO";
 
-  /** 연금복권 종류 값. 보내는 일은 단계 14에서 더한다. 그 전에는 job이 보내지 않고 끝난다. */
+  /** 연금복권 종류 값. */
   public static final String PENSION = "PENSION";
 
   /** 판정을 기다릴 때 다시 볼 간격. */
@@ -120,26 +124,38 @@ public class PersonalNotificationJobHandler implements JobHandler {
     String kind = payload.path("kind").asString();
     int roundNo = payload.path("roundNo").asInt();
     int failures = cursorJson == null ? 0 : MAPPER.readTree(cursorJson).path("failures").asInt();
-    if (!LOTTO.equals(kind) || !webhook.configured()) {
+    if (!webhook.configured() || !(LOTTO.equals(kind) || PENSION.equals(kind))) {
       return new JobStep.Done();
     }
     List<Map<String, Object>> rounds =
-        jdbc.queryForList(
-            "SELECT draw_at, cutoff_state, published_result_id FROM lotto_round WHERE round_no = ?",
-            roundNo);
+        LOTTO.equals(kind)
+            ? jdbc.queryForList(
+                "SELECT draw_at, cutoff_state, published_result_id FROM lotto_round"
+                    + " WHERE round_no = ?",
+                roundNo)
+            : jdbc.queryForList(
+                "SELECT draw_at, published_result_id, first_published_at FROM pension_round"
+                    + " WHERE round_no = ?",
+                roundNo);
     if (rounds.isEmpty() || rounds.get(0).get("published_result_id") == null) {
       return new JobStep.Done();
     }
+    Map<String, Object> round = rounds.get(0);
     Instant now = clock.instant();
-    Instant deadline = deadline(instant((LocalDateTime) rounds.get(0).get("draw_at")));
-    if (!"SEALED".equals(rounds.get(0).get("cutoff_state")) || unevaluated(roundNo) > 0) {
+    Instant deadline = deadline(instant((LocalDateTime) round.get("draw_at")));
+    if (LOTTO.equals(kind)
+        && (!"SEALED".equals(round.get("cutoff_state")) || unevaluated(roundNo) > 0)) {
       return retry(now, deadline, now.plus(EVALUATION_WAIT), "EVALUATION_PENDING", failures);
     }
-    for (NotificationTarget target : targets.targets(roundNo)) {
-      if (sent(target.memberId(), kind, roundNo)) {
+    Map<Long, List<Win>> winners =
+        LOTTO.equals(kind) ? lottoWins(roundNo) : pensionWins(roundNo, round);
+    for (Map.Entry<Long, List<Win>> winner : winners.entrySet()) {
+      long memberId = winner.getKey();
+      if (sent(memberId, kind, roundNo)) {
         continue;
       }
-      PersonalWebhook.Result result = webhook.send(message(target, roundNo));
+      PersonalWebhook.Result result =
+          webhook.send(message(memberId, kind, roundNo, winner.getValue()));
       if (!result.sent()) {
         Duration wait = result.retryAfter().orElse(backoff(failures));
         return retry(now, deadline, clock.instant().plus(wait), result.errorCode(), failures + 1);
@@ -149,12 +165,61 @@ public class PersonalNotificationJobHandler implements JobHandler {
               jdbc.update(
                   "INSERT IGNORE INTO personal_notification"
                       + " (member_id, lottery_kind, round_no, sent_at) VALUES (?, ?, ?, ?)",
-                  target.memberId(),
+                  memberId,
                   kind,
                   roundNo,
                   utc(clock.instant())));
     }
     return new JobStep.Done();
+  }
+
+  private Map<Long, List<Win>> lottoWins(int roundNo) {
+    Map<Long, List<Win>> wins = new TreeMap<>();
+    for (NotificationTarget target : targets.targets(roundNo)) {
+      for (NotificationTarget.Item item : target.records()) {
+        wins.computeIfAbsent(target.memberId(), k -> new ArrayList<>())
+            .add(
+                new Win(
+                    item.purchased(), item.rank().ordinal(), (item.rank().ordinal() + 1) + "등"));
+      }
+    }
+    return wins;
+  }
+
+  /**
+   * 연금복권 대상(12 7절). 첫 게시 전에 만든 기록 중, 첫 게시 전에 구매 표시가 된 기록은 모든 등수, 그 밖의 기록은 1등·2등·보너스다. 판정은 현재 게시본으로
+   * 계산한다.
+   */
+  private Map<Long, List<Win>> pensionWins(int roundNo, Map<String, Object> round) {
+    Map<String, Object> result =
+        jdbc.queryForMap(
+            "SELECT first_group, first_digits, bonus_digits FROM pension_result WHERE id = ?",
+            round.get("published_result_id"));
+    PensionWinning winning =
+        PensionWinning.of(
+            ((Number) result.get("first_group")).intValue(),
+            (String) result.get("first_digits"),
+            (String) result.get("bonus_digits"));
+    Map<Long, List<Win>> wins = new TreeMap<>();
+    jdbc.query(
+        "SELECT s.member_id, r.group_no, r.digits,"
+            + " (r.purchased = 1 AND r.purchased_at < p.first_published_at) AS by_purchase"
+            + " FROM pension_record r JOIN pension_round p ON p.round_no = r.round_no"
+            + " JOIN actor_subject s ON s.id = r.owner_subject_id AND s.kind = 'MEMBER'"
+            + " AND s.state = 'ACTIVE'"
+            + " WHERE r.round_no = ? AND r.created_at < p.first_published_at ORDER BY r.id",
+        rs -> {
+          PensionRank rank = winning.rank(PensionNumber.of(rs.getInt(2), rs.getString(3)));
+          boolean byPurchase = rs.getInt(4) == 1;
+          boolean top =
+              rank == PensionRank.FIRST || rank == PensionRank.SECOND || rank == PensionRank.BONUS;
+          if (rank.wins() && (byPurchase || top)) {
+            wins.computeIfAbsent(rs.getLong(1), k -> new ArrayList<>())
+                .add(new Win(byPurchase, rank.ordinal(), rank.label()));
+          }
+        },
+        roundNo);
+    return wins;
   }
 
   /** 추첨 다음 날 12:00(서울). 이때까지 못 보내면 그만둔다. */
@@ -200,10 +265,17 @@ public class PersonalNotificationJobHandler implements JobHandler {
     return found != null && found > 0;
   }
 
-  String message(NotificationTarget target, int roundNo) {
+  String message(long memberId, String kind, int roundNo, List<Win> wins) {
     Map<String, Integer> counts = new TreeMap<>();
-    for (NotificationTarget.Item item : target.records()) {
-      String key = (item.purchased() ? "1구매 " : "2추천 ") + (item.rank().ordinal() + 1) + "등";
+    for (Win win : wins) {
+      String key =
+          String.format(
+              Locale.ROOT,
+              "%d%02d%s %s",
+              win.purchased() ? 1 : 2,
+              win.order(),
+              win.purchased() ? "구매" : "추천",
+              win.label());
       counts.merge(key, 1, Integer::sum);
     }
     StringBuilder ranks = new StringBuilder();
@@ -212,13 +284,14 @@ public class PersonalNotificationJobHandler implements JobHandler {
           if (ranks.length() > 0) {
             ranks.append(", ");
           }
-          ranks.append(key.substring(1)).append(' ').append(count).append("건");
+          ranks.append(key.substring(3)).append(' ').append(count).append("건");
         });
     String text =
         String.format(
             Locale.ROOT,
-            "[당첨 알림] %s님, 로또 %d회 결과: %s.",
-            displayName(target.memberId()),
+            "[당첨 알림] %s님, %s %d회 결과: %s.",
+            displayName(memberId),
+            LOTTO.equals(kind) ? "로또" : "연금복권",
             roundNo,
             ranks);
     return appUrl.isEmpty() ? text : text + " 확인: " + appUrl;
@@ -235,4 +308,13 @@ public class PersonalNotificationJobHandler implements JobHandler {
             memberId);
     return names.stream().flatMap(Optional::stream).findFirst().orElse("회원");
   }
+
+  /**
+   * 알릴 당첨 한 건.
+   *
+   * @param purchased 구매로 셀지(아니면 추천)
+   * @param order 등수 순서(작을수록 높음)
+   * @param label 등수 이름
+   */
+  record Win(boolean purchased, int order, String label) {}
 }
