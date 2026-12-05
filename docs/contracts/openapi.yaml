@@ -989,6 +989,57 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/PensionPurchaseInput'
+  /me/pension/records/{recordId}/cancel-purchase:
+    post:
+      operationId: cancelPensionPurchase
+      summary: 연금복권 추천 구매 표시 취소 또는 직접 기록 삭제
+      description: 추천받은 번호는 구매 표시만 끄고 직접 등록한 번호는 지운다. 추천만 받은 번호는 409(12 5절).
+      security:
+      - MemberSession: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancelSuccess'
+        '202':
+          description: 진행 중인 동일 명령 또는 비동기 접수
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '410':
+          $ref: '#/components/responses/410'
+        '503':
+          $ref: '#/components/responses/503'
+        '403':
+          $ref: '#/components/responses/403'
+        '401':
+          $ref: '#/components/responses/401'
+        '429':
+          $ref: '#/components/responses/429'
+        '404':
+          $ref: '#/components/responses/404'
+        '422':
+          $ref: '#/components/responses/422'
+        '409':
+          $ref: '#/components/responses/409'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+      parameters:
+      - $ref: '#/components/parameters/recordId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CommandToken'
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionInput'
   /pension/context:
     get:
       operationId: getPensionContext
@@ -1419,6 +1470,7 @@ components:
           - CHANGE_PREFERENCE
           - WITHDRAW
           - REGISTER_PENSION_PURCHASE
+          - CANCEL_PENSION_PURCHASE
         round: *id006
         scheduleVersion: *id007
       required:

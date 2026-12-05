@@ -375,6 +375,12 @@ class InputLimitWebMySqlTest extends MySqlContainerSupport {
         "{\"round\":344,\"entries\":[{\"clientItemId\":\"a\","
             + "\"ticket\":{\"group\":1,\"digits\":\"000001\"}}]}"
       },
+      {
+        "POST",
+        "/me/pension/records/" + UUID.randomUUID() + "/cancel-purchase",
+        "CANCEL_PENSION_PURCHASE",
+        "{\"expectedVersion\":\"0\"}"
+      },
       {"DELETE", "/me/account", "WITHDRAW", ""}
     };
     for (String[] command : commands) {

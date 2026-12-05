@@ -61,7 +61,7 @@ class PensionPurchaseWebMySqlTest extends MySqlContainerSupport {
       "회원이 연금복권 번호를 등록하면 항목별 결과를 주고, 같은 요청 재전송·명령 조회는 처음 결과다. 판매 전 회차는 422, 틀린 번호는 위치만 400")
   void registersPensionPurchase() throws Exception {
     jdbc.update(
-        "INSERT INTO pension_round (round_no, sales_open_at, sales_close_at, draw_at) VALUES"
+        "INSERT IGNORE INTO pension_round (round_no, sales_open_at, sales_close_at, draw_at) VALUES"
             + " (344, NOW(6) - INTERVAL 8 DAY, NOW(6) - INTERVAL 1 DAY, NOW(6) - INTERVAL 1 DAY),"
             + " (346, NOW(6) + INTERVAL 1 DAY, NOW(6) + INTERVAL 8 DAY, NOW(6) + INTERVAL 8 DAY)");
     MemberPrincipal member =
@@ -112,7 +112,10 @@ class PensionPurchaseWebMySqlTest extends MySqlContainerSupport {
                 .with(oauth2Login().oauth2User(member)))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.items[0].outcome").value("CREATED"));
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pension_record", Long.class)).isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pension_record WHERE digits = '048217'", Long.class))
+        .isEqualTo(1);
 
     mvc.perform(
             purchase(
@@ -139,6 +142,112 @@ class PensionPurchaseWebMySqlTest extends MySqlContainerSupport {
             .andExpect(jsonPath("$.details.fieldErrors[0].path").value("entries[1].ticket"))
             .andReturn();
     assertThat(invalid.getResponse().getContentAsString()).doesNotContain("731904");
+  }
+
+  @Test
+  @DisplayName("T72: 직접 등록한 번호의 취소는 행을 지우고, 같은 요청 재전송은 같은 완료 증명이다. 다른 회원은 404, 낡은 버전은 409")
+  void cancelsPensionPurchase() throws Exception {
+    jdbc.update(
+        "INSERT IGNORE INTO pension_round (round_no, sales_open_at, sales_close_at, draw_at) VALUES"
+            + " (344, NOW(6) - INTERVAL 8 DAY, NOW(6) - INTERVAL 1 DAY, NOW(6) - INTERVAL 1 DAY)");
+    MemberPrincipal member =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.GOOGLE, "pension-canceler"), OAuthProvider.GOOGLE);
+    MemberPrincipal other =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.GOOGLE, "pension-other"), OAuthProvider.GOOGLE);
+    Login owner = login(member);
+    Login stranger = login(other);
+    String recordId =
+        body(mvc.perform(
+                    purchase(
+                        owner.session(),
+                        member,
+                        owner.csrf(),
+                        token(owner, member, "REGISTER_PENSION_PURCHASE"),
+                        UUID.randomUUID().toString(),
+                        "{\"round\":344,\"entries\":[{\"clientItemId\":\"a\","
+                            + "\"ticket\":{\"group\":5,\"digits\":\"555555\"}}]}"))
+                .andExpect(status().isOk())
+                .andReturn())
+            .get("data")
+            .get("items")
+            .get(0)
+            .get("recordId")
+            .asString();
+
+    mvc.perform(cancel(stranger, other, recordId, "0", UUID.randomUUID().toString()))
+        .andExpect(status().isNotFound());
+    mvc.perform(cancel(owner, member, recordId, "7", UUID.randomUUID().toString()))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("VERSION_CONFLICT"));
+    String key = UUID.randomUUID().toString();
+    String token = token(owner, member, "CANCEL_PENSION_PURCHASE");
+    MvcResult done =
+        mvc.perform(cancel(owner, member, recordId, "0", key, token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.outcome").value("RECORD_DELETED"))
+            .andReturn();
+    mvc.perform(cancel(owner, member, recordId, "0", key, token))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.operationId").value(body(done).get("operationId").asString()));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pension_record WHERE public_id = UUID_TO_BIN(?)",
+                Long.class,
+                recordId))
+        .isZero();
+  }
+
+  private record Login(Cookie session, String csrf) {}
+
+  private Login login(MemberPrincipal member) throws Exception {
+    MvcResult state =
+        mvc.perform(get("/api/v1/session").with(oauth2Login().oauth2User(member))).andReturn();
+    String setCookie = state.getResponse().getHeader("Set-Cookie");
+    return new Login(
+        new Cookie(
+            "__Host-lottery_session",
+            setCookie.substring(setCookie.indexOf('=') + 1, setCookie.indexOf(';'))),
+        body(state).get("csrfToken").asString());
+  }
+
+  private String token(Login login, MemberPrincipal member, String operation) throws Exception {
+    return body(mvc.perform(
+                post("/api/v1/command-tokens")
+                    .cookie(login.session())
+                    .with(oauth2Login().oauth2User(member))
+                    .header("X-CSRF-TOKEN", login.csrf())
+                    .contentType("application/json")
+                    .content("{\"operation\":\"" + operation + "\"}"))
+            .andExpect(status().isOk())
+            .andReturn())
+        .get("token")
+        .asString();
+  }
+
+  private MockHttpServletRequestBuilder cancel(
+      Login login, MemberPrincipal member, String recordId, String version, String key)
+      throws Exception {
+    return cancel(
+        login, member, recordId, version, key, token(login, member, "CANCEL_PENSION_PURCHASE"));
+  }
+
+  private MockHttpServletRequestBuilder cancel(
+      Login login,
+      MemberPrincipal member,
+      String recordId,
+      String version,
+      String key,
+      String token) {
+    return post("/api/v1/me/pension/records/" + recordId + "/cancel-purchase")
+        .cookie(login.session())
+        .with(oauth2Login().oauth2User(member))
+        .header("X-CSRF-TOKEN", login.csrf())
+        .header("X-Command-Token", token)
+        .header("Idempotency-Key", key)
+        .contentType("application/json")
+        .content("{\"expectedVersion\":\"" + version + "\"}");
   }
 
   private MockHttpServletRequestBuilder purchase(

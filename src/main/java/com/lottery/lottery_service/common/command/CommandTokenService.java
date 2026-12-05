@@ -28,7 +28,8 @@ public class CommandTokenService {
           "VERIFY_CONTACT",
           "CHANGE_PREFERENCE",
           "WITHDRAW",
-          "REGISTER_PENSION_PURCHASE");
+          "REGISTER_PENSION_PURCHASE",
+          "CANCEL_PENSION_PURCHASE");
 
   /** 비회원이 받을 수 있는 명령. */
   public static final Set<String> GUEST_OPERATIONS = Set.of(RECOMMEND);
