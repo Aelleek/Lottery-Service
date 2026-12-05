@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>내 기록</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="/js/api.js" defer></script>
+  <script src="/js/records.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">로또 번호 기록</a>
+    <nav class="menu" aria-label="메뉴">
+      <a href="/lotto.html">로또 추천</a>
+      <a href="/records.html" aria-current="page">내 기록</a>
+      <a href="/results.html">결과 확인</a>
+    </nav>
+    <div id="account"></div>
+  </header>
+  <main>
+    <section class="card">
+      <h1>내 로또 기록</h1>
+      <form id="filter" class="row">
+        <label>회차 <input id="round" type="number" min="1" inputmode="numeric" placeholder="이번 회차"></label>
+        <label>보기
+          <select id="purchased">
+            <option value="">전체</option>
+            <option value="true">구매한 번호</option>
+            <option value="false">구매하지 않은 번호</option>
+          </select>
+        </label>
+        <button type="submit" class="secondary">조회</button>
+      </form>
+      <p id="page-info" class="muted"></p>
+      <div id="list-error" class="hidden"></div>
+      <ul id="records" class="plain"></ul>
+      <div class="row"><button id="more" type="button" class="secondary hidden">더 보기</button></div>
+    </section>
+    <section class="card">
+      <h2>산 번호 직접 등록</h2>
+      <form id="register" class="row">
+        <label>번호 6개 <input id="numbers" type="text" inputmode="numeric" placeholder="예: 3 11 19 27 36 44" required></label>
+        <button type="submit">등록</button>
+      </form>
+      <div id="register-result" class="hidden"></div>
+    </section>
+  </main>
+</body>
+</html>

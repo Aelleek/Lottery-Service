@@ -193,6 +193,29 @@ class AdminChangeWebMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("회차 결과 목록은 게시본·격리 결과의 ID, 상태, 번호와 지금 게시 버전을 주고, 없는 회차는 404다")
+  void listsDrawResults() throws Exception {
+    publisher.receive(draw(LottoNumbers.of(1, 2, 3, 4, 5, 6), 7));
+    publisher.receive(draw(LottoNumbers.of(1, 2, 3, 4, 5, 9), 7));
+    String quarantined =
+        jdbc.queryForObject(
+            "SELECT BIN_TO_UUID(public_id) FROM draw_result WHERE round_no = ? AND state = 'QUARANTINED'",
+            String.class,
+            round);
+
+    mvc.perform(as(get("/api/v1/admin/rounds/" + round + "/draw-results")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.publicationVersion").value("1"))
+        .andExpect(jsonPath("$.results.length()").value(2))
+        .andExpect(jsonPath("$.results[0].state").value("VERIFIED"))
+        .andExpect(jsonPath("$.results[1].state").value("QUARANTINED"))
+        .andExpect(jsonPath("$.results[1].resultId").value(quarantined))
+        .andExpect(jsonPath("$.results[1].numbers[5]").value(9));
+    mvc.perform(as(get("/api/v1/admin/rounds/999999/draw-results")))
+        .andExpect(status().isNotFound());
+  }
+
+  @Test
   @DisplayName("수동 다시 보내기는 202와 실행 ID를 주고, 같은 키 재전송은 같은 실행 ID이며 다시 실행하지 않는다")
   void dispatch() throws Exception {
     publisher.receive(draw(LottoNumbers.of(1, 2, 3, 4, 5, 6), 7));

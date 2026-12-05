@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>로또 추천</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="/js/api.js" defer></script>
+  <script src="/js/lotto.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">로또 번호 기록</a>
+    <nav class="menu" aria-label="메뉴">
+      <a href="/lotto.html" aria-current="page">로또 추천</a>
+      <a href="/records.html">내 기록</a>
+      <a href="/results.html">결과 확인</a>
+    </nav>
+    <div id="account"></div>
+  </header>
+  <main>
+    <section class="card">
+      <h1>로또 번호 추천</h1>
+      <p id="round-info" class="muted">회차를 확인하는 중입니다.</p>
+      <p class="muted">무작위로 뽑은 번호입니다. 모든 번호 조합의 당첨 확률은 같습니다.</p>
+      <div class="row">
+        <button id="recommend" type="button" disabled>5세트 추천받기</button>
+      </div>
+      <div id="recommend-error" class="hidden"></div>
+    </section>
+    <section id="result" class="card hidden">
+      <h2>추천 번호</h2>
+      <ul id="sets" class="plain"></ul>
+      <p class="muted">추천받은 번호는 내 기록에 저장됩니다. 산 번호는 내 기록에서 구매로 표시하세요.</p>
+    </section>
+  </main>
+</body>
+</html>

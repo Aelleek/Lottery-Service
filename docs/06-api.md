@@ -82,6 +82,7 @@ Spring Security OAuth2 기본 경로를 쓴다. `/api/v1` 밖이다.
 | `POST /admin/session` | 관리자 인증(인증 앱 코드나 복구 코드)으로 관리자 세션 시작. 5번 틀리면 15분 잠김 | OPERATOR 이상 |
 | `GET /admin/rounds/{round}/notification-status` | 회차 알림 현황. 슬롯별 결과와 원인, 상태별 메시지 수 | OPERATOR 이상 |
 | `POST /admin/rounds/{round}/notification-dispatches` | 수동 다시 보내기. 못 보낸 기본 알림과, 정정으로 새로 대상이 된 회원의 기본 알림. 기한은 [02 6.2](02-policies.md#62-발송-시각과-재시도). 사유 필수, `Idempotency-Key` 필요 | OPERATOR 이상 |
+| `GET /admin/rounds/{round}/draw-results` | 회차의 게시본과 격리 결과 목록(결과 ID, 상태, 출처, 번호)과 현재 게시 버전. 승인·직접 등록 화면이 쓴다(2026-12-05 단계 11에서 더함) | OPERATOR 이상 |
 | `POST /admin/draw-results/{resultId}/publication` | 격리된 공식 결과를 새 게시본으로 승인. 현재 게시 버전(`lotto_round.publication_version`)과 사유 필수 | ADMIN |
 | `POST /admin/rounds/{round}/draw-results` | 결과 API가 주지 않는 회차의 결과 직접 등록(D-034). 조건은 [02 5](02-policies.md#5-결과와-판정). 사유, 최근 5분 재인증, 현재 게시 버전 필수. 이미 게시됐으면 409 `RESULT_ALREADY_PUBLISHED`, 그 밖에 게시 버전이 다르면 409 `VERSION_CONFLICT` | ADMIN |
 | `GET /admin/stats/daily` | 기간별 기본 지표 | OPERATOR 이상 |
@@ -89,7 +90,9 @@ Spring Security OAuth2 기본 경로를 쓴다. `/api/v1` 밖이다.
 
 변경 API의 `Idempotency-Key`는 회원 명령과 같은 멱등 기록(`command_operation`)을 쓴다. 관리자 API는 명령 토큰을 받지 않아 명령 종류마다 고정한 토큰 ID를 쓴다. 같은 키·같은 본문은 처음 응답을 주고(승인·직접 등록은 그 회차의 지금 결과), 다른 본문은 409 `IDEMPOTENCY_CONFLICT`, 확정 실패는 같은 실패다. 재인증이 필요했던 실패는 재인증 뒤 같은 키로 다시 할 수 있다.
 
-관리자 권한 부여 절차는 [03 6.3](03-architecture.md#63-인증과-관리자)에 있다(C-33). 관리자 화면 구성은 아직 정하지 않았다.
+관리자 권한 부여 절차는 [03 6.3](03-architecture.md#63-인증과-관리자)에 있다(C-33).
+
+관리자 화면은 `admin.html` 한 쪽이다(2026-12-05 단계 11). 위에서부터 관리자 인증(인증 앱 코드나 복구 코드), 회차 결과(목록을 불러와 격리 결과마다 사유를 적고 승인), 결과 직접 등록(번호 6개와 보너스를 두 번 넣어 같을 때만 보내고, 그 전에 "다시 로그인"으로 최근 5분 재인증), 기본 통계(기간별 표)다. 게시 버전은 목록이 준 값을 그대로 보낸다. 승인 전에는 확인 창을 띄운다.
 
 ## 5. 기존 API 전환
 

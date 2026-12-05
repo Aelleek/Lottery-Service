@@ -818,6 +818,33 @@ paths:
         '429':
           $ref: '#/components/responses/429'
   /admin/rounds/{round}/draw-results:
+    get:
+      operationId: listDrawResults
+      summary: 로또 회차의 게시본과 격리 결과 목록
+      description: OPERATOR 이상. 격리 승인과 직접 등록 화면이 결과 ID와 현재 게시 버전을 얻는 데 쓴다.
+      security:
+      - AdminSession: []
+      parameters:
+      - $ref: '#/components/parameters/roundPath'
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminDrawResults'
+        '400':
+          $ref: '#/components/responses/400'
+        '401':
+          $ref: '#/components/responses/401'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
     post:
       operationId: registerManualResult
       summary: 결과 직접 등록
@@ -3201,3 +3228,69 @@ components:
       - round
       - state
       - items
+    AdminDrawResults:
+      type: object
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          minimum: 1
+        publicationVersion:
+          type: string
+          pattern: ^[0-9]+$
+        results:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              resultId:
+                type: string
+                format: uuid
+              revision:
+                type: integer
+                minimum: 1
+              state:
+                type: string
+                enum:
+                - VERIFIED
+                - QUARANTINED
+                - SUPERSEDED
+              source:
+                type: string
+                enum:
+                - API
+                - MANUAL
+              numbers:
+                $ref: '#/components/schemas/Numbers'
+              bonus:
+                type: integer
+                minimum: 1
+                maximum: 45
+              fetchedAt:
+                type: string
+                format: date-time
+              publishedAt:
+                anyOf:
+                - type: string
+                  format: date-time
+                - type: 'null'
+              apiConfirmedAt:
+                anyOf:
+                - type: string
+                  format: date-time
+                - type: 'null'
+            required:
+            - resultId
+            - revision
+            - state
+            - source
+            - numbers
+            - bonus
+            - fetchedAt
+            - publishedAt
+            - apiConfirmedAt
+      required:
+      - round
+      - publicationVersion
+      - results
