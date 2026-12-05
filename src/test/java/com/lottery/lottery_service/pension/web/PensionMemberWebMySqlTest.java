@@ -1,9 +1,11 @@
 package com.lottery.lottery_service.pension.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.oauth2Login;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -251,6 +253,56 @@ class PensionMemberWebMySqlTest extends MySqlContainerSupport {
                 Long.class,
                 member.memberId()))
         .isZero();
+  }
+
+  @Test
+  @DisplayName(
+      "따로 5장 추천을 저장하고, 내 기록 API는 회차의 기록을 no-store로 주며 다른 회원에게는 보이지 않는다. 회차 0과 너무 긴 cursor는 400, 비로그인은 401")
+  void separateRecommendationAndMyRecords() throws Exception {
+    jdbc.update(
+        "INSERT IGNORE INTO pension_round (round_no, sales_open_at, sales_close_at, draw_at) VALUES"
+            + " (345, NOW(6) - INTERVAL 1 DAY, NOW(6) + INTERVAL 6 DAY, NOW(6) + INTERVAL 6 DAY)");
+    MemberPrincipal member =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.GOOGLE, "pension-lister-" + System.nanoTime()),
+            OAuthProvider.GOOGLE);
+    Login login = login(member);
+    mvc.perform(
+            recommend(
+                login,
+                member,
+                token(login, member, "RECOMMEND_PENSION"),
+                UUID.randomUUID().toString(),
+                "{\"round\":345,\"mode\":\"SEPARATE\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.mode").value("SEPARATE"))
+        .andExpect(jsonPath("$.data.tickets.length()").value(5));
+
+    mvc.perform(
+            get("/api/v1/me/pension/records?round=345")
+                .cookie(login.session())
+                .with(oauth2Login().oauth2User(member)))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", containsString("no-store")))
+        .andExpect(jsonPath("$.round").value(345))
+        .andExpect(jsonPath("$.items.length()").value(5))
+        .andExpect(jsonPath("$.items[0].recommended").value(true))
+        .andExpect(jsonPath("$.items[0].purchased").value(false));
+
+    MemberPrincipal other =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.GOOGLE, "pension-other-" + System.nanoTime()),
+            OAuthProvider.GOOGLE);
+    mvc.perform(get("/api/v1/me/pension/records?round=345").with(oauth2Login().oauth2User(other)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0));
+    mvc.perform(get("/api/v1/me/pension/records?round=0").with(oauth2Login().oauth2User(member)))
+        .andExpect(status().isBadRequest());
+    mvc.perform(
+            get("/api/v1/me/pension/records?round=345&cursor=" + "a".repeat(4097))
+                .with(oauth2Login().oauth2User(member)))
+        .andExpect(status().isBadRequest());
+    mvc.perform(get("/api/v1/me/pension/records?round=345")).andExpect(status().isUnauthorized());
   }
 
   private MockHttpServletRequestBuilder recommend(

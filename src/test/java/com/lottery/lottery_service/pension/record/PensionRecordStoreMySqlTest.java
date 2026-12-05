@@ -11,10 +11,17 @@ import com.lottery.lottery_service.pension.domain.PensionNumber;
 import com.lottery.lottery_service.support.MutableClock;
 import com.lottery.lottery_service.support.MySqlContainerSupport;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
@@ -117,7 +124,7 @@ class PensionRecordStoreMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("한 번에 0장이나 51장은 받지 않는다")
+  @DisplayName("한 번에 0장이나 51장은 받지 않고, 50장은 받는다")
   void limitsTicketCount() {
     assertCode(
         () -> tx.execute(s -> store.register(owner, 345, List.of())), ErrorCode.VALIDATION_FAILED);
@@ -128,6 +135,43 @@ class PensionRecordStoreMySqlTest extends MySqlContainerSupport {
                     store.register(
                         owner, 345, Collections.nCopies(51, PensionNumber.of(1, "000001")))),
         ErrorCode.VALIDATION_FAILED);
+
+    List<PensionNumber> fifty = new ArrayList<>();
+    for (int n = 0; n < 50; n++) {
+      fifty.add(PensionNumber.of(1 + n % 5, String.format(Locale.ROOT, "%06d", n)));
+    }
+    List<PensionRecordStore.Item> saved = tx.execute(s -> store.register(owner, 345, fifty));
+    assertThat(saved).hasSize(50);
+  }
+
+  @Test
+  @DisplayName("같은 번호를 동시에 등록해도 기록은 1개이고, 늦은 쪽은 이미 등록이다")
+  void concurrentSameTicket() throws Exception {
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      List<Future<PensionRecordStore.Outcome>> futures = new ArrayList<>();
+      for (int i = 0; i < 2; i++) {
+        futures.add(
+            pool.submit(
+                () -> {
+                  start.await();
+                  return register(345, PensionNumber.of(4, "424242")).get(0).outcome();
+                }));
+      }
+      start.countDown();
+      List<PensionRecordStore.Outcome> outcomes = new ArrayList<>();
+      for (Future<PensionRecordStore.Outcome> f : futures) {
+        outcomes.add(f.get(60, TimeUnit.SECONDS));
+      }
+      assertThat(outcomes)
+          .containsExactlyInAnyOrder(
+              PensionRecordStore.Outcome.CREATED, PensionRecordStore.Outcome.ALREADY_REGISTERED);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pension_record", Long.class))
+          .isEqualTo(1);
+    } finally {
+      pool.shutdownNow();
+    }
   }
 
   private List<PensionRecordStore.Item> register(int round, PensionNumber... tickets) {

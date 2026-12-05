@@ -18,6 +18,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let context = null;
   let cursor = null;
   let query = {};
+  let generation = 0;
 
   const RESULT_STATE = {
     BEFORE_DRAW: '추첨 전',
@@ -25,7 +26,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
 
   if (!state || state.kind !== 'MEMBER') {
-    info.textContent = '연금복권 추천과 기록은 로그인한 회원만 쓸 수 있습니다.';
+    info.textContent = state
+      ? '연금복권 추천과 기록은 로그인한 회원만 쓸 수 있습니다.'
+      : '로그인 상태를 확인하지 못했습니다. 잠시 뒤 새로고침해 주세요.';
     document.getElementById('register').classList.add('hidden');
     document.getElementById('filter').classList.add('hidden');
     return;
@@ -96,9 +99,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function load(reset) {
     listError.classList.add('hidden');
     if (reset) {
+      generation += 1;
       cursor = null;
       Ui.clear(list);
     }
+    const mine = generation;
+    more.disabled = true;
     const params = new URLSearchParams();
     if (query.round) {
       params.set('round', query.round);
@@ -113,10 +119,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       page = (await Api.request('GET', '/me/pension/records' + (params.toString() ? '?' + params : ''))).data;
     } catch (e) {
-      Ui.showError(listError, e);
-      more.classList.add('hidden');
+      if (mine === generation) {
+        Ui.showError(listError, e);
+        more.disabled = false;
+        if (reset) {
+          more.classList.add('hidden');
+        }
+      }
       return;
     }
+    if (mine !== generation) {
+      return;
+    }
+    more.disabled = false;
     pageInfo.textContent = page.round + '회 기록';
     if (page.resultState && RESULT_STATE[page.resultState]) {
       pageInfo.textContent += ' · ' + RESULT_STATE[page.resultState];
@@ -133,7 +148,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     const item = Ui.el('li');
     item.appendChild(Ui.ticket(record.ticket));
     const meta = Ui.el('div', null, 'row');
-    meta.appendChild(Ui.el('span', record.purchased ? '구매' : '추천', 'muted'));
+    const origin = [];
+    if (record.recommended) {
+      origin.push('추천');
+    }
+    if (record.purchased) {
+      origin.push('구매');
+    }
+    meta.appendChild(Ui.el('span', origin.join('·'), 'muted'));
     if (record.rank) {
       meta.appendChild(Ui.el('span', Ui.pensionRank(record.rank)));
     }
@@ -153,6 +175,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   async function cancelPurchase(record, cancel) {
+    const question = record.recommended
+      ? '구매 표시를 풉니다. 추천받은 번호 기록은 남습니다. 계속할까요?'
+      : '직접 등록한 번호를 지웁니다. 계속할까요?';
+    if (!window.confirm(question)) {
+      return;
+    }
     cancel.disabled = true;
     const name = 'cancel:' + record.recordId + ':' + record.version;
     try {
@@ -168,11 +196,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (!e.retryable) {
         pendingKeys.delete(name);
       }
-      Ui.showError(listError, e);
+      cancel.disabled = false;
       if (e.code === 'VERSION_CONFLICT') {
         await load(true);
       }
-      cancel.disabled = false;
+      Ui.showError(listError, e);
     }
   }
 
@@ -222,7 +250,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
     const groups = group === 'ALL' ? [1, 2, 3, 4, 5] : [Number(group)];
-    register(round, groups.map((g) => ({ group: g, digits })));
+    register(round, groups.map((g) => ({ group: g, digits })), event.submitter || document.querySelector('#register button'));
   });
 
   document.getElementById('filter').addEventListener('submit', (event) => {

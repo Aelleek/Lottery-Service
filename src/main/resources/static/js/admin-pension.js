@@ -78,8 +78,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (!e.retryable) {
         keys.delete(name);
       }
-      Ui.showError(error, e);
       button.disabled = false;
+      if (e.status === 409) {
+        await loadResults(current.round);
+      }
+      Ui.showError(error, e);
     }
   }
 
@@ -109,7 +112,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
     const reason = value('manual-reason');
-    const name = 'manual:' + current.round + ':' + first.group + first.digits + ':' + bonus + ':' + current.publicationVersion;
+    const name = 'manual:' + current.round + ':' + first.group + first.digits + ':' + bonus + ':'
+      + current.publicationVersion + ':' + reason;
+    const submit = event.submitter || document.querySelector('#manual-form button[type=submit]');
+    submit.disabled = true;
     try {
       await Api.request('POST', '/admin/pension/rounds/' + current.round + '/results', {
         body: { first, bonusDigits: bonus, expectedPublicationVersion: current.publicationVersion, reason },
@@ -121,10 +127,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       box.appendChild(Ui.el('div', '등록하고 게시했습니다.', 'notice'));
       await loadResults(current.round);
     } catch (e) {
-      if (!e.retryable && e.code !== 'REAUTH_REQUIRED') {
+      if (!e.retryable) {
         keys.delete(name);
       }
+      if (e.status === 409) {
+        await loadResults(current.round);
+      }
       Ui.showError(box, e);
+    } finally {
+      submit.disabled = false;
     }
   });
 });

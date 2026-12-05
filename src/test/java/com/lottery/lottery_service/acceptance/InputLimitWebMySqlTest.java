@@ -258,7 +258,20 @@ class InputLimitWebMySqlTest extends MySqlContainerSupport {
                 "/admin/rounds/" + round + "/draw-results",
                 null,
                 "{\"numbers\":[1,2,3,4,5,6],\"bonus\":7,\"expectedPublicationVersion\":\"0\","
-                    + "\"reason\":\"확인\"}"));
+                    + "\"reason\":\"확인\"}"),
+            new Target(
+                HttpMethod.POST,
+                "/admin/pension/results/{resultId}/publication",
+                "/admin/pension/results/" + UUID.randomUUID() + "/publication",
+                null,
+                "{\"expectedPublicationVersion\":\"0\",\"reason\":\"확인\"}"),
+            new Target(
+                HttpMethod.POST,
+                "/admin/pension/rounds/{round}/results",
+                "/admin/pension/rounds/" + round + "/results",
+                null,
+                "{\"first\":{\"group\":1,\"digits\":\"000001\"},\"bonusDigits\":\"000002\","
+                    + "\"expectedPublicationVersion\":\"0\",\"reason\":\"확인\"}"));
     Map<String, Long> before = adminStateCounts();
     int sent =
         sweep(
@@ -520,7 +533,8 @@ class InputLimitWebMySqlTest extends MySqlContainerSupport {
 
   private Map<String, Long> adminStateCounts() {
     Map<String, Long> counts = new TreeMap<>();
-    for (String table : List.of("admin_audit_event", "draw_result", "job", "command_operation")) {
+    for (String table :
+        List.of("admin_audit_event", "draw_result", "pension_result", "job", "command_operation")) {
       counts.put(table, jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Long.class));
     }
     return counts;

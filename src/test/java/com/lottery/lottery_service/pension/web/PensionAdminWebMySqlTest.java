@@ -136,6 +136,75 @@ class PensionAdminWebMySqlTest extends MySqlContainerSupport {
         .andExpect(jsonPath("$.results[0].source").value("MANUAL"));
     assertThat(audits("PENSION_RESULT_MANUAL_REGISTER", "SUCCEEDED")).isEqualTo(1);
     assertThat(audits("PENSION_RESULT_MANUAL_REGISTER", "REJECTED")).isEqualTo(1);
+
+    mvc.perform(manual(key, body))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.source").value("MANUAL"));
+    assertThat(audits("PENSION_RESULT_MANUAL_REGISTER", "SUCCEEDED")).isEqualTo(1);
+    mvc.perform(
+            manual(
+                UUID.randomUUID().toString(),
+                body.replace(
+                    "\"expectedPublicationVersion\":\"0\"",
+                    "\"expectedPublicationVersion\":\"1\"")))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("RESULT_ALREADY_PUBLISHED"));
+    mvc.perform(
+            manual(
+                UUID.randomUUID().toString(),
+                "{\"first\":{\"group\":2,\"digits\":\"048217\"},\"bonusDigits\":\"700001\","
+                    + "\"expectedPublicationVersion\":\"1\",\"reason\":\" \"}"))
+        .andExpect(status().isBadRequest());
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pension_result WHERE round_no = ?", Long.class, round))
+        .isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("OPERATOR는 목록만 보고 승인·직접 등록은 403, 관리자가 아닌 회원은 목록도 403이다")
+  void roleBoundaries() throws Exception {
+    LocalDate drawDate =
+        SeoulTime.dateOf(
+            jdbc.queryForObject(
+                    "SELECT draw_at FROM pension_round WHERE round_no = ?",
+                    LocalDateTime.class,
+                    round)
+                .toInstant(java.time.ZoneOffset.UTC));
+    publisher.receive(new PensionDraw(round, drawDate, PensionWinning.of(1, "111111", "222222")));
+    publisher.receive(new PensionDraw(round, drawDate, PensionWinning.of(1, "111112", "222222")));
+    jdbc.update("UPDATE admin_grant SET role = 'OPERATOR' WHERE member_id = ?", admin.memberId());
+    String resultId =
+        body(mvc.perform(as(get("/api/v1/admin/pension/rounds/" + round + "/results")))
+                .andExpect(status().isOk())
+                .andReturn())
+            .get("results")
+            .get(1)
+            .get("resultId")
+            .asString();
+    mvc.perform(approve(resultId, "1", UUID.randomUUID().toString()))
+        .andExpect(status().isForbidden());
+    mvc.perform(
+            manual(
+                UUID.randomUUID().toString(),
+                "{\"first\":{\"group\":2,\"digits\":\"048217\"},\"bonusDigits\":\"700001\","
+                    + "\"expectedPublicationVersion\":\"0\",\"reason\":\"확인\"}"))
+        .andExpect(status().isForbidden());
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pension_result WHERE round_no = ? AND state = 'QUARANTINED'",
+                Long.class,
+                round))
+        .isEqualTo(1);
+
+    MemberPrincipal member =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.GOOGLE, "member-" + System.nanoTime()),
+            OAuthProvider.GOOGLE);
+    mvc.perform(
+            get("/api/v1/admin/pension/rounds/" + round + "/results")
+                .with(oauth2Login().oauth2User(member)))
+        .andExpect(status().isForbidden());
   }
 
   @Test
@@ -163,9 +232,14 @@ class PensionAdminWebMySqlTest extends MySqlContainerSupport {
     mvc.perform(approve(resultId, "0"))
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("VERSION_CONFLICT"));
-    mvc.perform(approve(resultId, "1"))
+    String key = UUID.randomUUID().toString();
+    mvc.perform(approve(resultId, "1", key))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.first.digits").value("111112"))
+        .andExpect(jsonPath("$.publishedRevision").value(2));
+    assertThat(audits("PENSION_RESULT_PUBLISH", "SUCCEEDED")).isEqualTo(1);
+    mvc.perform(approve(resultId, "1", key))
+        .andExpect(status().isOk())
         .andExpect(jsonPath("$.publishedRevision").value(2));
     assertThat(audits("PENSION_RESULT_PUBLISH", "SUCCEEDED")).isEqualTo(1);
   }
@@ -178,8 +252,12 @@ class PensionAdminWebMySqlTest extends MySqlContainerSupport {
   }
 
   private MockHttpServletRequestBuilder approve(String resultId, String version) {
+    return approve(resultId, version, UUID.randomUUID().toString());
+  }
+
+  private MockHttpServletRequestBuilder approve(String resultId, String version, String key) {
     return as(post("/api/v1/admin/pension/results/" + resultId + "/publication"))
-        .header("Idempotency-Key", UUID.randomUUID().toString())
+        .header("Idempotency-Key", key)
         .contentType("application/json")
         .content("{\"expectedPublicationVersion\":\"" + version + "\",\"reason\":\"정정 확인\"}");
   }
