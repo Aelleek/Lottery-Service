@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -148,6 +149,45 @@ public class PensionRoundStore {
     }
     return created;
   }
+
+  /**
+   * 지금의 판매 회차(12 3절). 판매 개시 ≤ 지금 < 판매 마감인 회차가 판매 회차다. 마감 뒤 다음 개시 전에는 방금 마감한 회차를 주고 추천을 막는다.
+   *
+   * @return 판매가 시작된 회차가 하나도 없으면 빈 값
+   */
+  public Optional<Context> context(Instant now) {
+    List<Map<String, Object>> opened =
+        jdbc.queryForList(
+            "SELECT round_no, sales_close_at FROM pension_round WHERE sales_open_at <= ?"
+                + " ORDER BY round_no DESC LIMIT 1",
+            utc(now));
+    if (opened.isEmpty()) {
+      return Optional.empty();
+    }
+    int round = ((Number) opened.get(0).get("round_no")).intValue();
+    Instant close = instant((LocalDateTime) opened.get(0).get("sales_close_at"));
+    if (now.isBefore(close)) {
+      return Optional.of(new Context(round, close, true, null));
+    }
+    List<LocalDateTime> next =
+        jdbc.queryForList(
+            "SELECT sales_open_at FROM pension_round WHERE round_no = ?",
+            LocalDateTime.class,
+            round + 1);
+    return Optional.of(
+        new Context(round, close, false, next.isEmpty() ? null : instant(next.get(0))));
+  }
+
+  /**
+   * 판매 회차 상태.
+   *
+   * @param currentRound 판매 회차(마감 구간이면 방금 마감한 회차)
+   * @param salesCloseAt 그 회차의 판매 마감
+   * @param recommendationOpen 새 추천을 받는지
+   * @param nextOpenAt 마감 구간이고 다음 회차 일정이 있으면 그 판매 개시 시각
+   */
+  public record Context(
+      int currentRound, Instant salesCloseAt, boolean recommendationOpen, Instant nextOpenAt) {}
 
   private void insert(int round, Instant open, Instant close, Instant drawAt) {
     jdbc.update(

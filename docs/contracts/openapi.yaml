@@ -911,6 +911,27 @@ paths:
           $ref: '#/components/responses/500'
         '429':
           $ref: '#/components/responses/429'
+  /pension/context:
+    get:
+      operationId: getPensionContext
+      summary: 연금복권 현재 회차와 추천 가능 여부
+      description: 판매 회차, 판매 마감, 추천 가능 여부, 마감 구간이면 다음 개시 시각(12 3절). 일정이 없으면 503.
+      security: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionContext'
+        '503':
+          $ref: '#/components/responses/503'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
   /pension/rounds/{round}/result:
     get:
       operationId: getPensionRoundResult
@@ -2421,6 +2442,34 @@ components:
       - notificationsFailed
       - calculationVersion
       - asOf
+    PensionContext:
+      type: object
+      additionalProperties: false
+      properties:
+        currentRound:
+          type: integer
+          minimum: 1
+          description: 판매 회차. 마감 뒤 다음 개시 전에는 방금 마감한 회차다.
+        salesCloseAt:
+          type: string
+          format: date-time
+        recommendationOpen:
+          type: boolean
+        nextOpenAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: 마감 구간이고 다음 회차 일정이 있으면 그 판매 개시 시각
+        serverTime:
+          type: string
+          format: date-time
+      required:
+      - currentRound
+      - salesCloseAt
+      - recommendationOpen
+      - nextOpenAt
+      - serverTime
     PensionTicket:
       type: object
       additionalProperties: false
