@@ -2,6 +2,7 @@ package com.lottery.lottery_service.recommendation;
 
 import static com.lottery.lottery_service.common.db.DbValues.bytes;
 
+import com.lottery.lottery_service.common.command.CommandInProgressException;
 import com.lottery.lottery_service.common.command.CommandOperationStore;
 import com.lottery.lottery_service.common.command.CommandResultLoader;
 import com.lottery.lottery_service.common.command.CommandStart;

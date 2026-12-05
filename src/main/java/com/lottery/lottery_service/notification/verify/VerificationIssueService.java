@@ -2,6 +2,7 @@ package com.lottery.lottery_service.notification.verify;
 
 import static com.lottery.lottery_service.common.db.DbValues.instant;
 
+import com.lottery.lottery_service.common.command.CommandInProgressException;
 import com.lottery.lottery_service.common.command.CommandOperationStore;
 import com.lottery.lottery_service.common.command.CommandStart;
 import com.lottery.lottery_service.common.command.CommandToken;
@@ -12,7 +13,6 @@ import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.common.error.ErrorDetails;
 import com.lottery.lottery_service.common.secret.SecretKeys;
 import com.lottery.lottery_service.notification.SendOutcome;
-import com.lottery.lottery_service.recommendation.CommandInProgressException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;

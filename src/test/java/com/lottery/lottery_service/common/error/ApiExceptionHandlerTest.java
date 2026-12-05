@@ -375,7 +375,7 @@ class ApiExceptionHandlerTest {
 
     @GetMapping("/probe/in-progress")
     String inProgress() {
-      throw new com.lottery.lottery_service.recommendation.CommandInProgressException(
+      throw new com.lottery.lottery_service.common.command.CommandInProgressException(
           java.util.UUID.fromString("6f1c2a52-6a0e-4c43-9b8f-0a1d2e3f4a5b"));
     }
 

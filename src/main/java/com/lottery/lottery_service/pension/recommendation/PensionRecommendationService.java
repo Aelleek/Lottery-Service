@@ -3,6 +3,7 @@ package com.lottery.lottery_service.pension.recommendation;
 import static com.lottery.lottery_service.common.db.DbValues.bytes;
 import static com.lottery.lottery_service.common.db.DbValues.uuid;
 
+import com.lottery.lottery_service.common.command.CommandInProgressException;
 import com.lottery.lottery_service.common.command.CommandOperationStore;
 import com.lottery.lottery_service.common.command.CommandResultLoader;
 import com.lottery.lottery_service.common.command.CommandStart;
@@ -14,7 +15,6 @@ import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.pension.domain.PensionNumber;
 import com.lottery.lottery_service.pension.record.PensionRecordStore;
 import com.lottery.lottery_service.pension.round.PensionRoundStore;
-import com.lottery.lottery_service.recommendation.CommandInProgressException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;

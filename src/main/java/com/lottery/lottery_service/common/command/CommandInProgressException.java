@@ -1,4 +1,4 @@
-package com.lottery.lottery_service.recommendation;
+package com.lottery.lottery_service.common.command;
 
 import java.util.UUID;
 
