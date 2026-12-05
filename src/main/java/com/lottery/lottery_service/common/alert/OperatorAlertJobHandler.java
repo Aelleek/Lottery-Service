@@ -86,6 +86,14 @@ public class OperatorAlertJobHandler implements JobHandler {
           + "회 정정 게시본을 승인했습니다. 등수가 바뀐 회원 "
           + payload.path("changed").asLong()
           + "명. 정정 알림은 보내지 않습니다.";
+      case "PENSION_ROUND_GAP" -> "[연금복권 회차 확인] 소개 응답의 판매 회차 "
+          + payload.path("nextRound").asInt()
+          + "회가 마지막 회차 "
+          + payload.path("lastRound").asInt()
+          + "회의 다음이 아니라서 만들지 않았습니다. 공식 일정을 확인해 주세요.";
+      case "PENSION_ROUND_IRREGULAR" -> "[연금복권 일정 변경] "
+          + payload.path("roundNo").asInt()
+          + "회 판매 마감이 직전 회차 + 7일이 아닙니다. 공식 값으로 만들었습니다.";
       case "MESSAGE_UNRESOLVED" -> "[접수 확인 종결] "
           + (payload.path("roundNo").isNumber() ? payload.path("roundNo").asInt() + "회" : "인증")
           + " 메시지 "
