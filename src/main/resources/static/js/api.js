@@ -4,7 +4,34 @@
 const Api = (() => {
   let session = null;
 
-  async function request(method, path, { body, headers } = {}) {
+  /**
+   * API를 부른다. 변경 요청은 메모리의 CSRF 토큰을 붙인다. 토큰이 없으면 먼저 세션을 다시 읽고,
+   * 403 CSRF_REJECTED면 토큰을 다시 받아 한 번만 다시 보낸다(D-051).
+   */
+  async function request(method, path, options = {}) {
+    if (method !== 'GET' && !(session && session.csrfToken)) {
+      await reloadSession();
+    }
+    try {
+      return await send(method, path, options);
+    } catch (e) {
+      if (method !== 'GET' && e.code === 'CSRF_REJECTED' && !options.csrfRetried) {
+        await reloadSession();
+        return send(method, path, { ...options, csrfRetried: true });
+      }
+      throw e;
+    }
+  }
+
+  async function reloadSession() {
+    try {
+      await loadSession();
+    } catch (e) {
+      // 세션을 읽지 못하면 토큰 없이 보내고 서버의 오류를 그대로 보인다.
+    }
+  }
+
+  async function send(method, path, { body, headers } = {}) {
     const init = { method, headers: { Accept: 'application/json', ...(headers || {}) }, credentials: 'same-origin' };
     if (method !== 'GET' && session && session.csrfToken) {
       init.headers['X-CSRF-TOKEN'] = session.csrfToken;
@@ -42,8 +69,13 @@ const Api = (() => {
 
   /** 세션 상태를 읽어 CSRF 토큰을 메모리에 둔다. */
   async function loadSession() {
-    session = (await request('GET', '/session')).data;
+    session = (await send('GET', '/session')).data;
     return session;
+  }
+
+  /** 관리자 인증처럼 응답이 새 CSRF 토큰을 줄 때 메모리의 토큰을 바꾼다. */
+  function setCsrfToken(token) {
+    session = { ...(session || {}), csrfToken: token };
   }
 
   /** 명령 토큰을 받는다. */
@@ -64,7 +96,7 @@ const Api = (() => {
     return crypto.randomUUID();
   }
 
-  return { request, loadSession, commandToken, command, newKey, get session() { return session; } };
+  return { request, loadSession, setCsrfToken, commandToken, command, newKey, get session() { return session; } };
 })();
 
 const Ui = (() => {

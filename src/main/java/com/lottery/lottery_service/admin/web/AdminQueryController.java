@@ -29,8 +29,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 관리자 조회 API(06 4절): 회차 알림 현황, 기간별·회차별 기본 지표. 모두 OPERATOR 이상이고 관리자 세션은 앞의 확인기가 본다. 응답에 번호 조합, 회원
- * ID, 전화번호를 넣지 않는다.
+ * 관리자 조회 API(06 4절): 회차 결과 목록, 회차 알림 현황, 기간별·회차별 기본 지표. 모두 OPERATOR 이상이고 관리자 세션은 앞의 확인기가 본다. 응답에
+ * 회원의 번호 조합, 회원 ID, 전화번호를 넣지 않는다. 회차 결과 목록의 번호는 공개 추첨 결과(게시본과 격리 행)다.
  */
 @RestController
 @RequestMapping("/api/v1")

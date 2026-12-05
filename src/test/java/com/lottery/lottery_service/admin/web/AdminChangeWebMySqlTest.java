@@ -171,6 +171,12 @@ class AdminChangeWebMySqlTest extends MySqlContainerSupport {
     mvc.perform(publish(quarantined, key, body))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.publishedRevision").value("2"));
+    mvc.perform(as(get("/api/v1/admin/rounds/" + round + "/draw-results")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.publicationVersion").value("2"))
+        .andExpect(jsonPath("$.results[0].state").value("SUPERSEDED"))
+        .andExpect(jsonPath("$.results[1].state").value("VERIFIED"))
+        .andExpect(jsonPath("$.results[1].resultId").value(quarantined));
 
     publisher.receive(draw(LottoNumbers.of(1, 2, 3, 4, 5, 10), 7));
     String next =
@@ -213,6 +219,19 @@ class AdminChangeWebMySqlTest extends MySqlContainerSupport {
         .andExpect(jsonPath("$.results[1].numbers[5]").value(9));
     mvc.perform(as(get("/api/v1/admin/rounds/999999/draw-results")))
         .andExpect(status().isNotFound());
+
+    MemberPrincipal member =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.GOOGLE, "member-" + System.nanoTime()),
+            OAuthProvider.GOOGLE);
+    mvc.perform(
+            get("/api/v1/admin/rounds/" + round + "/draw-results")
+                .with(oauth2Login().oauth2User(member)))
+        .andExpect(status().isForbidden());
+    jdbc.update("UPDATE admin_grant SET role = 'OPERATOR' WHERE member_id = ?", admin.memberId());
+    mvc.perform(as(get("/api/v1/admin/rounds/" + round + "/draw-results")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.results.length()").value(2));
   }
 
   @Test
