@@ -28,7 +28,7 @@ public class CsrfFilter extends OncePerRequestFilter {
 
   private static final Set<String> SAFE_METHODS = Set.of("GET", "HEAD", "OPTIONS", "TRACE");
   private static final Set<String> ORIGIN_ONLY = Set.of("/api/v1/guest-credentials");
-  private static final Set<String> EXEMPT = Set.of("/api/v1/lotto/check");
+  private static final Set<String> EXEMPT = Set.of("/api/v1/lotto/check", "/api/v1/pension/check");
 
   private final CsrfTokens tokens;
   private final OriginGuard originGuard;

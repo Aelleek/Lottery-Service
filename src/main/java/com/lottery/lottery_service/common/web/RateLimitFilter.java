@@ -32,7 +32,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
   private static final Duration MINUTE = Duration.ofMinutes(1);
   private static final Pattern ROUND_RESULT =
-      Pattern.compile("^/api/v1/lotto/rounds/[^/]+/result$");
+      Pattern.compile("^/api/v1/(lotto|pension)/rounds/[^/]+/result$");
 
   private final IpRateLimiter lookups;
   private final IpRateLimiter checks;
@@ -84,7 +84,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
     if (login) {
       return logins;
     }
-    if ("POST".equalsIgnoreCase(method) && "/api/v1/lotto/check".equals(path)) {
+    if ("POST".equalsIgnoreCase(method)
+        && ("/api/v1/lotto/check".equals(path) || "/api/v1/pension/check".equals(path))) {
       return checks;
     }
     if ("GET".equalsIgnoreCase(method)
