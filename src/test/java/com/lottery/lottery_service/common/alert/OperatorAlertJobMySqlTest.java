@@ -309,6 +309,40 @@ class OperatorAlertJobMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("연금복권 운영자 알림 6종의 문구는 만드는 쪽의 필드 이름을 읽는다")
+  void pensionFormats() throws Exception {
+    OperatorAlertJobHandler handler = new OperatorAlertJobHandler(sent::add, jdbc);
+    ObjectMapper mapper = new ObjectMapper();
+
+    assertThat(
+            handler.format(
+                mapper.readTree("{\"kind\":\"PENSION_RESULT_QUARANTINED\",\"roundNo\":345}")))
+        .isEqualTo("[연금복권 결과 격리] 345회 결과가 게시본과 달라 격리했습니다. 승인이 필요합니다.");
+    assertThat(
+            handler.format(
+                mapper.readTree("{\"kind\":\"PENSION_RESULT_MANUAL_REGISTERED\",\"roundNo\":345}")))
+        .startsWith("[연금복권 결과 직접 등록] 345회 결과를");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"PENSION_RESULT_CORRECTED\",\"roundNo\":345,\"changed\":4}")))
+        .isEqualTo("[연금복권 결과 정정 반영] 345회 정정 게시본을 승인했습니다. 등수가 바뀐 회원 4명. 정정 알림은 보내지 않습니다.");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"PENSION_ROUND_GAP\",\"lastRound\":344,\"nextRound\":346}")))
+        .startsWith("[연금복권 회차 확인] 소개 응답의 판매 회차 346회가 마지막 회차 344회의 다음이 아니라서");
+    assertThat(
+            handler.format(
+                mapper.readTree("{\"kind\":\"PENSION_ROUND_IRREGULAR\",\"roundNo\":345}")))
+        .startsWith("[연금복권 일정 변경] 345회 판매 마감이");
+    assertThat(
+            handler.format(
+                mapper.readTree("{\"kind\":\"PENSION_RESULT_DELAYED\",\"roundNo\":345}")))
+        .startsWith("[연금복권 결과 지연] 345회 결과가");
+  }
+
+  @Test
   @DisplayName("웹훅 주소가 없으면 보낼 때 실패한다")
   void unconfiguredWebhook() {
     assertThatThrownBy(() -> new DiscordWebhookSender("").send("x"))

@@ -37,6 +37,18 @@ class PensionIntroParserTest {
     assertThat(PensionIntroParser.parse(null)).isEmpty();
   }
 
+  @Test
+  @DisplayName("크기 상한(64KB)을 넘는 응답은 모양이 맞아도 읽지 않는다")
+  void rejectsOversizedBody() {
+    String valid = intro("346", "\"2026-12-17T17:00:00\"");
+    String padded =
+        valid.substring(0, valid.length() - 1)
+            + ",\"pad\":\""
+            + "x".repeat(PensionIntroParser.MAX_BYTES)
+            + "\"}";
+    assertThat(PensionIntroParser.parse(padded)).isEmpty();
+  }
+
   private static String intro(String round, String close) {
     return "{\"data\":{\"thsEpsd\":{\"ltEpsd\":" + round + ",\"epsdRflDt\":" + close + "}}}";
   }

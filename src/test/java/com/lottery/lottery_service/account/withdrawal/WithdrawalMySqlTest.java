@@ -425,7 +425,7 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("기록이 한 번에 지우는 수(500)보다 많아도 탈퇴 삭제가 회원과 귀속한 비회원의 기록을 모두 지운다")
+  @DisplayName("로또·연금복권 기록이 각각 한 번에 지우는 수(500)보다 많아도 탈퇴 삭제가 모두 지운다")
   void withdrawalDeletesRecordsBeyondOneBatch() {
     List<Object[]> rows = new ArrayList<>();
     for (int a = 10; a <= 43; a++) {
@@ -448,11 +448,22 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
         rows);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lotto_record", Long.class))
         .isGreaterThan(WithdrawalJobHandler.RECORD_BATCH);
+    List<Object[]> pension = new ArrayList<>();
+    for (int n = 0; n < WithdrawalJobHandler.RECORD_BATCH + 10; n++) {
+      pension.add(
+          new Object[] {member.subjectId(), String.format(Locale.ROOT, "%06d", 100000 + n)});
+    }
+    jdbc.batchUpdate(
+        "INSERT INTO pension_record (public_id, owner_subject_id, round_no, group_no, digits,"
+            + " recommended_at, created_at) VALUES (UUID_TO_BIN(UUID()), ?, 344, 1, ?, NOW(6),"
+            + " NOW(6))",
+        pension);
     new WithdrawalService(jdbc, tm, jobs, clock).block(member.memberId());
 
     assertThat(runner(journal()).runOnce()).contains(JobState.SUCCEEDED);
 
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lotto_record", Long.class)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pension_record", Long.class)).isZero();
     assertThat(state("member", member.memberId())).isEqualTo("WITHDRAWN");
   }
 

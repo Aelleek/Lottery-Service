@@ -118,6 +118,38 @@ class PensionCollectJobMySqlTest extends MySqlContainerSupport {
         .isTrue();
   }
 
+  @Test
+  @DisplayName("T68: 원천이 준 대상 회차가 조 6, 두 6자리 같음, 6자리 5글자면 게시하지 않고 수집 실패(FETCH_ERROR)로 남는다")
+  void invalidTargetRoundIsFetchError() {
+    handler.planNear();
+    String[][] bad = {
+      {"\"6\"", "\"574169\"", "\"152448\""},
+      {"\"1\"", "\"574169\"", "\"574169\""},
+      {"\"1\"", "\"57416\"", "\"152448\""}
+    };
+    Instant at = Instant.parse("2026-12-10T10:30:00Z");
+    for (String[] item : bad) {
+      source.body =
+          "{\"data\":{\"result\":[{\"psltEpsd\":345,\"psltRflYmd\":\"20261210\",\"wnBndNo\":"
+              + item[0]
+              + ",\"wnRnkVl\":"
+              + item[1]
+              + ",\"bnsRnkVl\":"
+              + item[2]
+              + "},{\"psltEpsd\":344,\"psltRflYmd\":\"20261203\",\"wnBndNo\":\"2\","
+              + "\"wnRnkVl\":\"980317\",\"bnsRnkVl\":\"023986\"}]}}";
+      clock.set(at);
+      runner.runOnce();
+      assertThat(lastCode()).isEqualTo(PensionCollectJobHandler.FETCH_ERROR);
+      assertThat(waiting()).hasSize(1);
+      at = waiting().get(0);
+    }
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pension_result WHERE round_no = 345", Long.class))
+        .isZero();
+  }
+
   private List<Instant> waiting() {
     return jdbc
         .queryForList(
@@ -148,9 +180,13 @@ class PensionCollectJobMySqlTest extends MySqlContainerSupport {
 
     private List<PensionDraw> draws = new ArrayList<>();
     private boolean fail;
+    private String body;
 
     @Override
     public PensionResultListParser.Result fetchResults() {
+      if (body != null) {
+        return PensionResultListParser.parse(body);
+      }
       if (fail) {
         return new PensionResultListParser.Result(List.of(), List.of(), 0, "NETWORK");
       }

@@ -96,12 +96,17 @@ public class PensionCollectJobHandler implements JobHandler {
       return;
     }
     rounds.backfill(result.draws());
-    result.draws().forEach(publisher::receive);
-    if (!result.invalidRounds().isEmpty() || result.unreadable() > 0) {
+    long dateMismatch =
+        result.draws().stream()
+            .map(publisher::receive)
+            .filter(o -> o == PensionResultPublisher.Outcome.DATE_MISMATCH)
+            .count();
+    if (!result.invalidRounds().isEmpty() || result.unreadable() > 0 || dateMismatch > 0) {
       log.warn(
-          "pension result list had invalid rounds count={} unreadable={}",
+          "pension result list had invalid rounds count={} unreadable={} dateMismatch={}",
           result.invalidRounds().size(),
-          result.unreadable());
+          result.unreadable(),
+          dateMismatch);
     }
   }
 
