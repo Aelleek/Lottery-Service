@@ -75,6 +75,17 @@ public class OperatorAlertJobHandler implements JobHandler {
           + "회 결과가 게시본과 달라 격리했습니다."
           + changedNames(payload.path("changed"))
           + " 승인이 필요합니다.";
+      case "PENSION_RESULT_QUARANTINED" -> "[연금복권 결과 격리] "
+          + payload.path("roundNo").asInt()
+          + "회 결과가 게시본과 달라 격리했습니다. 승인이 필요합니다.";
+      case "PENSION_RESULT_MANUAL_REGISTERED" -> "[연금복권 결과 직접 등록] "
+          + payload.path("roundNo").asInt()
+          + "회 결과를 관리자가 직접 등록했습니다. 본인이 한 일이 아니면 감사 기록을 확인하세요.";
+      case "PENSION_RESULT_CORRECTED" -> "[연금복권 결과 정정 반영] "
+          + payload.path("roundNo").asInt()
+          + "회 정정 게시본을 승인했습니다. 등수가 바뀐 회원 "
+          + payload.path("changed").asLong()
+          + "명. 정정 알림은 보내지 않습니다.";
       case "MESSAGE_UNRESOLVED" -> "[접수 확인 종결] "
           + (payload.path("roundNo").isNumber() ? payload.path("roundNo").asInt() + "회" : "인증")
           + " 메시지 "

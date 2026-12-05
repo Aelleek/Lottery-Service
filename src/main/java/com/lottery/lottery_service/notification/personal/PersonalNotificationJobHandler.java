@@ -52,6 +52,9 @@ public class PersonalNotificationJobHandler implements JobHandler {
   /** 로또 종류 값. */
   public static final String LOTTO = "LOTTO";
 
+  /** 연금복권 종류 값. 보내는 일은 단계 14에서 더한다. 그 전에는 job이 보내지 않고 끝난다. */
+  public static final String PENSION = "PENSION";
+
   /** 판정을 기다릴 때 다시 볼 간격. */
   static final Duration EVALUATION_WAIT = Duration.ofMinutes(1);
 
