@@ -1,0 +1,164 @@
+package com.lottery.lottery_service.pension.web;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.oauth2Login;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.lottery.lottery_service.account.AccountStore;
+import com.lottery.lottery_service.auth.MemberPrincipal;
+import com.lottery.lottery_service.auth.OAuthProvider;
+import com.lottery.lottery_service.support.MySqlContainerSupport;
+import com.lottery.lottery_service.support.OpenApiContract;
+import jakarta.servlet.http.Cookie;
+import java.sql.SQLException;
+import java.util.UUID;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/** 연금복권 구매 등록 API를 실제 보안 필터, 명령 토큰, MySQL로 확인한다(12 5·9절). */
+@SpringBootTest
+@AutoConfigureMockMvc
+@Import(OpenApiContract.Config.class)
+class PensionPurchaseWebMySqlTest extends MySqlContainerSupport {
+
+  private static final String DB = "pension_purchase_web";
+
+  @Autowired private MockMvc mvc;
+  @Autowired private AccountStore accounts;
+  @Autowired private ObjectMapper json;
+  @Autowired private JdbcTemplate jdbc;
+
+  @DynamicPropertySource
+  static void database(DynamicPropertyRegistry registry) throws SQLException {
+    recreateDatabase(DB);
+    registry.add("spring.datasource.url", () -> databaseUrl(DB));
+    registry.add("spring.datasource.username", MYSQL::getUsername);
+    registry.add("spring.datasource.password", MYSQL::getPassword);
+    registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
+    registry.add("spring.flyway.enabled", () -> "true");
+    registry.add("spring.session.jdbc.initialize-schema", () -> "never");
+    registry.add("lottery.api-v1.enabled", () -> "true");
+    registry.add("server.servlet.session.cookie.name", () -> "__Host-lottery_session");
+  }
+
+  @Test
+  @DisplayName(
+      "회원이 연금복권 번호를 등록하면 항목별 결과를 주고, 같은 요청 재전송·명령 조회는 처음 결과다. 판매 전 회차는 422, 틀린 번호는 위치만 400")
+  void registersPensionPurchase() throws Exception {
+    jdbc.update(
+        "INSERT INTO pension_round (round_no, sales_open_at, sales_close_at, draw_at) VALUES"
+            + " (344, NOW(6) - INTERVAL 8 DAY, NOW(6) - INTERVAL 1 DAY, NOW(6) - INTERVAL 1 DAY),"
+            + " (346, NOW(6) + INTERVAL 1 DAY, NOW(6) + INTERVAL 8 DAY, NOW(6) + INTERVAL 8 DAY)");
+    MemberPrincipal member =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.GOOGLE, "pension-buyer"), OAuthProvider.GOOGLE);
+    MvcResult state =
+        mvc.perform(get("/api/v1/session").with(oauth2Login().oauth2User(member))).andReturn();
+    String csrf = body(state).get("csrfToken").asString();
+    String setCookie = state.getResponse().getHeader("Set-Cookie");
+    Cookie session =
+        new Cookie(
+            "__Host-lottery_session",
+            setCookie.substring(setCookie.indexOf('=') + 1, setCookie.indexOf(';')));
+    String command =
+        body(mvc.perform(
+                    post("/api/v1/command-tokens")
+                        .cookie(session)
+                        .with(oauth2Login().oauth2User(member))
+                        .header("X-CSRF-TOKEN", csrf)
+                        .contentType("application/json")
+                        .content("{\"operation\":\"REGISTER_PENSION_PURCHASE\"}"))
+                .andExpect(status().isOk())
+                .andReturn())
+            .get("token")
+            .asString();
+    String key = UUID.randomUUID().toString();
+    String content =
+        "{\"round\":344,\"entries\":[{\"clientItemId\":\"a\",\"ticket\":{\"group\":2,\"digits\":\"048217\"}},"
+            + "{\"clientItemId\":\"b\",\"ticket\":{\"group\":2,\"digits\":\"048217\"}}]}";
+
+    MvcResult first =
+        mvc.perform(purchase(session, member, csrf, command, key, content))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.items.length()").value(2))
+            .andExpect(jsonPath("$.data.items[0].outcome").value("CREATED"))
+            .andExpect(jsonPath("$.data.items[1].recordId").exists())
+            .andReturn();
+    String operationId = body(first).get("operationId").asString();
+    assertThat(body(first).get("data").get("items").get(0).get("recordId"))
+        .isEqualTo(body(first).get("data").get("items").get(1).get("recordId"));
+
+    mvc.perform(purchase(session, member, csrf, command, key, content))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.operationId").value(operationId));
+    mvc.perform(
+            get("/api/v1/operations/" + operationId)
+                .cookie(session)
+                .with(oauth2Login().oauth2User(member)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.items[0].outcome").value("CREATED"));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pension_record", Long.class)).isEqualTo(1);
+
+    mvc.perform(
+            purchase(
+                session,
+                member,
+                csrf,
+                command,
+                UUID.randomUUID().toString(),
+                "{\"round\":346,\"entries\":[{\"clientItemId\":\"a\",\"ticket\":{\"group\":1,\"digits\":\"000001\"}}]}"))
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.code").value("ROUND_NOT_OPEN"));
+
+    MvcResult invalid =
+        mvc.perform(
+                purchase(
+                    session,
+                    member,
+                    csrf,
+                    command,
+                    UUID.randomUUID().toString(),
+                    "{\"round\":344,\"entries\":[{\"clientItemId\":\"a\",\"ticket\":{\"group\":1,\"digits\":\"000001\"}},"
+                        + "{\"clientItemId\":\"b\",\"ticket\":{\"group\":6,\"digits\":\"731904\"}}]}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.details.fieldErrors[0].path").value("entries[1].ticket"))
+            .andReturn();
+    assertThat(invalid.getResponse().getContentAsString()).doesNotContain("731904");
+  }
+
+  private MockHttpServletRequestBuilder purchase(
+      Cookie session,
+      MemberPrincipal member,
+      String csrf,
+      String command,
+      String key,
+      String content) {
+    return post("/api/v1/me/pension/purchases")
+        .cookie(session)
+        .with(oauth2Login().oauth2User(member))
+        .header("X-CSRF-TOKEN", csrf)
+        .header("X-Command-Token", command)
+        .header("Idempotency-Key", key)
+        .contentType("application/json")
+        .content(content);
+  }
+
+  private JsonNode body(MvcResult result) throws Exception {
+    return json.readTree(result.getResponse().getContentAsString());
+  }
+}

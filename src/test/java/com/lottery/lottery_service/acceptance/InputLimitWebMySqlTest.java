@@ -368,6 +368,13 @@ class InputLimitWebMySqlTest extends MySqlContainerSupport {
         "IMPORT_GUEST",
         "{\"confirm\":true}"
       },
+      {
+        "POST",
+        "/me/pension/purchases",
+        "REGISTER_PENSION_PURCHASE",
+        "{\"round\":344,\"entries\":[{\"clientItemId\":\"a\","
+            + "\"ticket\":{\"group\":1,\"digits\":\"000001\"}}]}"
+      },
       {"DELETE", "/me/account", "WITHDRAW", ""}
     };
     for (String[] command : commands) {

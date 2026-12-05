@@ -27,7 +27,8 @@ public class CommandTokenService {
           "REQUEST_VERIFICATION",
           "VERIFY_CONTACT",
           "CHANGE_PREFERENCE",
-          "WITHDRAW");
+          "WITHDRAW",
+          "REGISTER_PENSION_PURCHASE");
 
   /** 비회원이 받을 수 있는 명령. */
   public static final Set<String> GUEST_OPERATIONS = Set.of(RECOMMEND);
