@@ -2,6 +2,7 @@ package com.lottery.lottery_service.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 import com.lottery.lottery_service.common.web.SecuritySignals;
@@ -12,6 +13,7 @@ import jakarta.servlet.http.Cookie;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -31,13 +33,15 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-/** 개인 사용 릴리스({@code personal})의 구글 로그인 허용 목록을 가짜 제공자로 끝까지 확인한다(11 4절, T77). */
+/**
+ * 개인 사용 릴리스({@code personal})의 꺼진 기능과 구글 로그인 허용 목록을 확인한다(11 3·4절, T76, T77). 로그인은 가짜 제공자로 끝까지 돈다.
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ExtendWith(OutputCaptureExtension.class)
-class PersonalLoginWebMySqlTest extends MySqlContainerSupport {
+class PersonalModeWebMySqlTest extends MySqlContainerSupport {
 
-  private static final String DB = "personal_login";
+  private static final String DB = "personal_mode";
   private static final String SESSION_COOKIE = "__Host-lottery_session";
   private static final String ALLOWED = "104400000000000000001";
   private static final String STRANGER = "107700000000000000009";
@@ -113,6 +117,33 @@ class PersonalLoginWebMySqlTest extends MySqlContainerSupport {
     assertThat(accounts(ALLOWED)).isEqualTo(1);
     mvc.perform(get("/api/v1/session").cookie(sessionCookie(allowed)))
         .andExpect(jsonPath("$.kind").value("MEMBER"));
+  }
+
+  @Test
+  @DisplayName(
+      "T76: 비회원 자격 발급, 카카오·네이버 로그인 시작과 콜백, 수신 번호 인증, 알림 설정, 비회원 API, 귀속 가져오기, 수동 다시 보내기는 404다")
+  void disabledFeaturesAreNotFound() throws Exception {
+    long guestsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM actor_subject", Long.class);
+    for (MvcResult result :
+        new MvcResult[] {
+          mvc.perform(post("/api/v1/guest-credentials")).andReturn(),
+          mvc.perform(get("/oauth2/authorization/kakao")).andReturn(),
+          mvc.perform(get("/oauth2/authorization/naver")).andReturn(),
+          mvc.perform(get("/login/oauth2/code/kakao").param("code", "c").param("state", "s"))
+              .andReturn(),
+          mvc.perform(post("/api/v1/me/notification-verifications")).andReturn(),
+          mvc.perform(get("/api/v1/me/notification-preference")).andReturn(),
+          mvc.perform(get("/api/v1/guest/lotto/records")).andReturn(),
+          mvc.perform(get("/api/v1/me/guest-claims")).andReturn(),
+          mvc.perform(post("/api/v1/admin/rounds/1200/notification-dispatches")).andReturn(),
+          mvc.perform(post(URI.create("/api/v1/%67uest-credentials"))).andReturn()
+        }) {
+      assertThat(result.getResponse().getStatus()).isEqualTo(404);
+      assertThat(result.getResponse().getContentAsString()).contains("NOT_FOUND");
+    }
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM actor_subject", Long.class))
+        .isEqualTo(guestsBefore);
+    mvc.perform(get("/api/v1/session")).andExpect(jsonPath("$.kind").value("NONE"));
   }
 
   private MvcResult callback(MvcResult start) throws Exception {

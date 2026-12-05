@@ -23,11 +23,19 @@ public class GuestAuthenticationFilter extends OncePerRequestFilter {
 
   private final GuestCredentialStore credentials;
   private final GuestIssueService issuer;
+  private final boolean enabled;
 
   /** 자격 저장소와 쿠키 설정으로 필터를 만든다. */
   public GuestAuthenticationFilter(GuestCredentialStore credentials, GuestIssueService issuer) {
+    this(credentials, issuer, true);
+  }
+
+  /** 비회원을 끈 실행 모드(11 3절)면 {@code enabled}를 거짓으로 주어 비회원 쿠키를 읽지 않는다. */
+  public GuestAuthenticationFilter(
+      GuestCredentialStore credentials, GuestIssueService issuer, boolean enabled) {
     this.credentials = credentials;
     this.issuer = issuer;
+    this.enabled = enabled;
   }
 
   /** 요청에 실린 비회원 자격 쿠키 원문. 없으면 {@code null}. */
@@ -49,7 +57,7 @@ public class GuestAuthenticationFilter extends OncePerRequestFilter {
       HttpServletRequest request, HttpServletResponse response, FilterChain chain)
       throws ServletException, IOException {
     Authentication current = SecurityContextHolder.getContext().getAuthentication();
-    if (current == null || !(current.getPrincipal() instanceof MemberPrincipal)) {
+    if (enabled && (current == null || !(current.getPrincipal() instanceof MemberPrincipal))) {
       String token = cookieValue(request, issuer.cookieName());
       if (token != null) {
         credentials

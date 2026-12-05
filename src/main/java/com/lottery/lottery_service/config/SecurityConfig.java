@@ -84,7 +84,7 @@ public class SecurityConfig {
 
   /** 요청 보안 규칙. */
   @Bean
-  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+  public SecurityFilterChain filterChain(HttpSecurity http, ReleaseMode mode) throws Exception {
     http.csrf(AbstractHttpConfigurer::disable)
         .headers(
             h ->
@@ -136,7 +136,8 @@ public class SecurityConfig {
                         PathPatternRequestMatcher.withDefaults().matcher("/api/**")))
         .addFilterBefore(new SessionRevocationFilter(accounts, clock), LogoutFilter.class)
         .addFilterBefore(
-            new GuestAuthenticationFilter(guestCredentials, guestIssuer), LogoutFilter.class)
+            new GuestAuthenticationFilter(guestCredentials, guestIssuer, !mode.personal()),
+            LogoutFilter.class)
         .addFilterBefore(new CsrfFilter(csrfTokens, originGuard, errors), LogoutFilter.class)
         .oauth2Login(
             oauth2 ->
