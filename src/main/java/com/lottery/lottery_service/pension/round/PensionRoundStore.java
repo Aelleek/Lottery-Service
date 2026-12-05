@@ -96,7 +96,10 @@ public class PensionRoundStore {
           }
           LocalDate closeDate = SeoulTime.dateOf(next.salesCloseAt());
           Instant open = at(SeoulTime.dateOf(previousClose), REOPEN_TIME);
-          insert(next.round(), open, next.salesCloseAt(), at(closeDate, DRAW_TIME));
+          if (insert(next.round(), open, next.salesCloseAt(), at(closeDate, DRAW_TIME)) == 0) {
+            // 빈 테이블은 잠글 행이 없어 동시에 만든 쪽이 먼저 넣었을 수 있다.
+            return PlanOutcome.EXISTS;
+          }
           if (!last.isEmpty()
               && !next.salesCloseAt().equals(previousClose.plus(Duration.ofDays(7)))) {
             jobs.enqueue(
@@ -189,9 +192,9 @@ public class PensionRoundStore {
   public record Context(
       int currentRound, Instant salesCloseAt, boolean recommendationOpen, Instant nextOpenAt) {}
 
-  private void insert(int round, Instant open, Instant close, Instant drawAt) {
-    jdbc.update(
-        "INSERT INTO pension_round (round_no, sales_open_at, sales_close_at, draw_at)"
+  private int insert(int round, Instant open, Instant close, Instant drawAt) {
+    return jdbc.update(
+        "INSERT IGNORE INTO pension_round (round_no, sales_open_at, sales_close_at, draw_at)"
             + " VALUES (?, ?, ?, ?)",
         round,
         utc(open),

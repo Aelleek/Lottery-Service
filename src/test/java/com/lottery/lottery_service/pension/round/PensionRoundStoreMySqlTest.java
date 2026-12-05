@@ -11,6 +11,7 @@ import com.lottery.lottery_service.support.MySqlContainerSupport;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -78,7 +79,7 @@ class PensionRoundStoreMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("T70: 다음 회차가 마지막 + 2면 만들지 않고 운영자 알림을 하루 1건, 마감이 직전 + 14일이면 만들고 운영자 알림")
+  @DisplayName("T70: 다음 회차가 마지막 + 2면 만들지 않고 운영자 알림을 하루 1건(다음 날 다시 1건), 마감이 직전 + 14일이면 만들고 운영자 알림")
   void alertsOnGapAndIrregularClose() {
     assertThat(store.planNext(new NextRound(346, Instant.parse("2026-12-17T08:00:00Z"))))
         .isEqualTo(PensionRoundStore.PlanOutcome.GAP);
@@ -87,11 +88,15 @@ class PensionRoundStoreMySqlTest extends MySqlContainerSupport {
     assertThat(jdbc.queryForObject("SELECT MAX(round_no) FROM pension_round", Integer.class))
         .isEqualTo(344);
     assertThat(alerts()).isEqualTo(1);
+    clock.set(clock.instant().plus(Duration.ofDays(1)));
+    assertThat(store.planNext(new NextRound(346, Instant.parse("2026-12-17T08:00:00Z"))))
+        .isEqualTo(PensionRoundStore.PlanOutcome.GAP);
+    assertThat(alerts()).isEqualTo(2);
 
     assertThat(store.planNext(new NextRound(345, Instant.parse("2026-12-17T08:00:00Z"))))
         .isEqualTo(PensionRoundStore.PlanOutcome.CREATED_IRREGULAR);
     assertThat(times(345).get(2)).isEqualTo(Instant.parse("2026-12-17T10:05:00Z"));
-    assertThat(alerts()).isEqualTo(2);
+    assertThat(alerts()).isEqualTo(3);
   }
 
   private List<Instant> times(int round) {
