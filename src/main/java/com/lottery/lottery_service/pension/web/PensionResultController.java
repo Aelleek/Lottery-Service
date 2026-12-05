@@ -114,7 +114,8 @@ public class PensionResultController {
    */
   public record Ticket(Integer group, String digits) {
 
-    static Ticket of(PensionNumber number) {
+    /** 도메인 번호로 만든다. */
+    public static Ticket of(PensionNumber number) {
       return new Ticket(number.group(), number.digits());
     }
   }

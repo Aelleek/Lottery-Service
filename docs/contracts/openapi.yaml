@@ -911,6 +911,36 @@ paths:
           $ref: '#/components/responses/500'
         '429':
           $ref: '#/components/responses/429'
+  /me/pension/records:
+    get:
+      operationId: listPensionRecords
+      summary: 회원 본인의 연금복권 기록 조회
+      description: 회차별 최근 등록 순 20개씩(12 5절). 기본 회차는 판매 회차. 등수는 현재 게시본으로 계산한다.
+      security:
+      - MemberSession: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionRecordPage'
+        '401':
+          $ref: '#/components/responses/401'
+        '503':
+          $ref: '#/components/responses/503'
+        '403':
+          $ref: '#/components/responses/403'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
+      parameters:
+      - $ref: '#/components/parameters/round'
+      - $ref: '#/components/parameters/purchased'
+      - $ref: '#/components/parameters/cursor'
   /pension/context:
     get:
       operationId: getPensionContext
@@ -2469,6 +2499,65 @@ components:
       - salesCloseAt
       - recommendationOpen
       - nextOpenAt
+      - serverTime
+    PensionRecordPage:
+      type: object
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          minimum: 1
+        resultState:
+          anyOf:
+          - $ref: '#/components/schemas/PensionResultState'
+          - type: 'null'
+        items:
+          type: array
+          minItems: 0
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              recordId:
+                type: string
+                format: uuid
+              round:
+                type: integer
+                minimum: 1
+              ticket:
+                $ref: '#/components/schemas/PensionTicket'
+              recommended:
+                type: boolean
+              purchased:
+                type: boolean
+              version:
+                type: string
+                pattern: ^[0-9]+$
+              rank:
+                anyOf:
+                - $ref: '#/components/schemas/PensionRank'
+                - type: 'null'
+            required:
+            - recordId
+            - round
+            - ticket
+            - recommended
+            - purchased
+            - version
+            - rank
+        nextCursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+        serverTime:
+          type: string
+          format: date-time
+      required:
+      - round
+      - resultState
+      - items
+      - nextCursor
       - serverTime
     PensionTicket:
       type: object
