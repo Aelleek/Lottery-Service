@@ -1170,6 +1170,8 @@ components:
             description: 410. 인증 코드가 만료됨
           - const: CONDITION_INVALID
             description: 422. 넣을 번호·뺄 번호 조건이 범위를 벗어남
+          - const: ROUND_NOT_OPEN
+            description: 422. 아직 판매가 시작되지 않았거나 일정이 없는 회차
           - const: GENERATION_BUSY
             description: 429. 같은 주체의 추천이 생성 중이거나 최소 간격 전. details.retryAt
           - const: RATE_LIMITED
