@@ -14,6 +14,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     CHECKING: '추첨은 끝났고 결과를 확인하는 중입니다.'
   };
 
+  const CHECK_TEXT = {
+    BEFORE_DRAW: '발표 전',
+    CHECKING: '결과 확인 중'
+  };
+
   async function showResult(round) {
     resultError.classList.add('hidden');
     Ui.clear(resultBox);
@@ -104,7 +109,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       res.data.items.forEach((item) => {
         const li = Ui.el('li');
         li.appendChild(Ui.ticket(item.ticket));
-        li.appendChild(Ui.el('span', res.data.state === 'PUBLISHED' ? Ui.pensionRank(item.rank) : STATE_TEXT[res.data.state] || ''));
+        li.appendChild(Ui.el('span', res.data.state === 'PUBLISHED' ? Ui.pensionRank(item.rank) : CHECK_TEXT[res.data.state] || ''));
         out.appendChild(li);
       });
     } catch (e) {
