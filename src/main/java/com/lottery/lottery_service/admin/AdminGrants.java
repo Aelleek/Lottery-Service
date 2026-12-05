@@ -95,10 +95,10 @@ public class AdminGrants {
   /**
    * 서버 관리 명령으로 인증 앱 등록을 시작한다(D-069, 11 7절). 부여·2차 인증 초기화 명령 뒤에 부른다. 확인을 마친 등록이 이미 있으면 바꾸지 않는다.
    *
-   * @return 명령 출력에 한 번만 보일 비밀값과 복구 코드. 이미 확인을 마친 등록이 있으면 빈 값
+   * @return 명령 출력에 한 번만 보일 비밀값과 복구 코드, 확인 전 등록을 바꿨는지. 이미 확인을 마친 등록이 있으면 빈 값
    * @throws BusinessException 대상 회원이 없거나 ACTIVE가 아니거나 권한이 없으면 {@code NOT_FOUND}
    */
-  public Optional<AdminMfaStore.Enrollment> enrollByCommand(UUID memberPublicId) {
+  public Optional<CommandEnrollment> enrollByCommand(UUID memberPublicId) {
     return tx.execute(
         status -> {
           long target = activeMember(memberPublicId);
@@ -109,11 +109,27 @@ public class AdminGrants {
           if (mfa.enrolled(target)) {
             return Optional.empty();
           }
+          boolean replaced = mfa.pending(target);
           AdminMfaStore.Enrollment enrollment = mfa.enroll(target);
           audit.record(
               event(target, "ADMIN_MFA_ENROLL_BY_COMMAND", target, ENROLL_REASON, null, before));
-          return Optional.of(enrollment);
+          return Optional.of(new CommandEnrollment(enrollment, replaced));
         });
+  }
+
+  /**
+   * 관리 명령으로 시작한 등록.
+   *
+   * @param enrollment 비밀값과 복구 코드
+   * @param replacedUnconfirmed 확인 전 등록을 이것으로 바꿨는지. 인증 앱의 이전 항목은 더 쓸 수 없다
+   */
+  public record CommandEnrollment(
+      AdminMfaStore.Enrollment enrollment, boolean replacedUnconfirmed) {
+
+    @Override
+    public String toString() {
+      return "CommandEnrollment[hidden]";
+    }
   }
 
   /**

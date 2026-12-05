@@ -239,6 +239,27 @@ class JobStoreMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("처리기가 정한 재시도(defer)와 DEAD(kill)도 lease를 잃으면 저장하지 않고, kill은 그때 운영자 알림을 남기지 않는다")
+  void deferAndKillRequireLease() {
+    store.enqueue("EVALUATE", "round:1200", "{}", T0);
+    JobLease lease = store.claim(TYPES).orElseThrow();
+    clock.set(T0.plus(LEASE));
+
+    assertThatThrownBy(() -> store.defer(lease, "WAIT", T0.plus(LEASE).plusSeconds(60), "{}"))
+        .isInstanceOf(LeaseLostException.class);
+    assertThatThrownBy(() -> store.kill(lease, "GIVE_UP")).isInstanceOf(LeaseLostException.class);
+    assertThat(row(lease.id())).containsEntry("state", "RUNNING");
+    assertThat(count("job_type = 'OPERATOR_ALERT'")).isZero();
+
+    store.enqueue("EVALUATE", "round:1201", "{}", T0);
+    JobLease next = store.claim(TYPES).orElseThrow();
+    store.defer(next, "WAIT", clock.instant().plusSeconds(30), "{\"failures\":1}");
+    assertThat(row(next.id()))
+        .containsEntry("state", "RETRY_WAIT")
+        .containsEntry("last_error_code", "WAIT");
+  }
+
+  @Test
   @DisplayName("회수가 시도 상한에 닿으면 DEAD가 되고 운영자 알림 job이 한 건만 생긴다(T45)")
   void recoveryMakesDeadAfterMaxAttempts() {
     store.enqueue("EVALUATE", "round:1200", "{}", T0);

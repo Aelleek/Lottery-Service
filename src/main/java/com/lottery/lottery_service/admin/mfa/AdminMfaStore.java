@@ -136,6 +136,17 @@ public class AdminMfaStore {
     return found != null && found > 0;
   }
 
+  /** 확인 전 등록(비밀값은 있고 확인 시각은 없음)이 있는지. */
+  public boolean pending(long memberId) {
+    Integer found =
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM admin_grant WHERE member_id = ? AND revoked_at IS NULL"
+                + " AND mfa_secret IS NOT NULL AND mfa_enrolled_at IS NULL",
+            Integer.class,
+            memberId);
+    return found != null && found > 0;
+  }
+
   /** 등록한 인증 앱의 첫 코드를 확인해 등록을 마친다. */
   public Outcome confirm(long memberId, String code) {
     return check(memberId, code, true);

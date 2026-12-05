@@ -110,6 +110,26 @@ class AdminSessionWebMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("T80: 권한을 받고 인증 앱 등록을 확인하기 전에는 맞는 코드로도 관리자 세션을 시작할 수 없다(403)")
+  void unconfirmedEnrollmentCannotStartSession() throws Exception {
+    MemberPrincipal admin =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.GOOGLE, "admin-unconfirmed"), OAuthProvider.GOOGLE);
+    jdbc.update(
+        "INSERT INTO admin_grant (member_id, role, granted_at) VALUES (?, 'ADMIN', NOW(6))",
+        admin.memberId());
+    byte[] secret = decode(mfa.enroll(admin.memberId()).secret());
+    Login login = login(admin);
+
+    mvc.perform(
+            login
+                .apply(post("/api/v1/admin/session"))
+                .contentType("application/json")
+                .content("{\"code\":\"" + Totp.code(secret, Totp.step(Instant.now())) + "\"}"))
+        .andExpect(status().isForbidden());
+  }
+
+  @Test
   @DisplayName("관리자는 인증 앱 코드로 관리자 세션을 연 뒤에만 관리자 API를 지나고, 틀린 코드는 400, 세션 ID는 새로 만든다")
   void adminSessionGate() throws Exception {
     MemberPrincipal admin =

@@ -135,6 +135,26 @@ class AdminMfaCommandMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("확인 전에 부여 명령을 다시 하면 새 등록 정보를 보이며 이전 항목을 지우라고 알리고, 이전 비밀값 코드는 맞지 않는다")
+  void regrantBeforeConfirmReplacesPendingEnrollment() {
+    ByteArrayOutputStream first = new ByteArrayOutputStream();
+    command(env().withProperty("lottery.admin.grant.reason", "첫 관리자 지정"), first).execute();
+    String old = secretOf(first.toString(StandardCharsets.UTF_8));
+    assertThat(first.toString(StandardCharsets.UTF_8)).doesNotContain("이전 항목");
+
+    ByteArrayOutputStream again = new ByteArrayOutputStream();
+    command(env().withProperty("lottery.admin.grant.reason", "출력을 잃음"), again).execute();
+    String output = again.toString(StandardCharsets.UTF_8);
+    String next = secretOf(output);
+
+    assertThat(output).contains("이전 항목은 지우세요");
+    assertThat(next).isNotEqualTo(old);
+    assertThat(confirm(totp(old))).isEqualTo(1);
+    clock.set(T0.plusSeconds(30));
+    assertThat(confirm(totp(next))).isZero();
+  }
+
+  @Test
   @DisplayName("확인할 등록이 없으면 종료 코드 1이고 거부 감사가 남는다")
   void confirmWithoutEnrollment() {
     command(env().withProperty("lottery.admin.grant.reason", "첫 관리자 지정"), sink()).execute();

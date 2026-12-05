@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
+import com.lottery.lottery_service.account.GuestIssueService;
 import com.lottery.lottery_service.common.web.SecuritySignals;
 import com.lottery.lottery_service.support.MySqlContainerSupport;
 import com.sun.net.httpserver.HttpExchange;
@@ -28,6 +29,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -51,6 +53,8 @@ class PersonalModeWebMySqlTest extends MySqlContainerSupport {
   @Autowired private MockMvc mvc;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private SecuritySignals signals;
+  @Autowired private ClientRegistrationRepository registrations;
+  @Autowired private GuestIssueService guests;
 
   @DynamicPropertySource
   static void database(DynamicPropertyRegistry registry) throws SQLException {
@@ -144,6 +148,24 @@ class PersonalModeWebMySqlTest extends MySqlContainerSupport {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM actor_subject", Long.class))
         .isEqualTo(guestsBefore);
     mvc.perform(get("/api/v1/session")).andExpect(jsonPath("$.kind").value("NONE"));
+  }
+
+  @Test
+  @DisplayName("personal에서는 설정에 키가 있어도 카카오·네이버를 등록하지 않고 구글만 등록한다")
+  void registersGoogleOnly() {
+    assertThat(registrations.findByRegistrationId("google")).isNotNull();
+    assertThat(registrations.findByRegistrationId("kakao")).isNull();
+    assertThat(registrations.findByRegistrationId("naver")).isNull();
+  }
+
+  @Test
+  @DisplayName("personal에서는 유효한 비회원 자격 쿠키를 가져와도 비회원으로 보지 않는다")
+  void ignoresGuestCookie() throws Exception {
+    GuestIssueService.Outcome issued = guests.issue(null, false, "203.0.113.7");
+    String token = ((GuestIssueService.Outcome.Issued) issued).credential().token();
+
+    mvc.perform(get("/api/v1/session").cookie(new Cookie(guests.cookieName(), token)))
+        .andExpect(jsonPath("$.kind").value("NONE"));
   }
 
   private MvcResult callback(MvcResult start) throws Exception {
