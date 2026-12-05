@@ -12,6 +12,10 @@ COMPOSE=(docker compose --env-file "$ENV_FILE" -f docker-compose.personal.yml)
 set -a; source "$ENV_FILE"; set +a
 : "${BACKUP_DIR:?BACKUP_DIR is required}"
 KEEP_DAYS="${KEEP_DAYS:-7}"
+if ! [[ "$KEEP_DAYS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "KEEP_DAYS must be a positive integer" >&2
+  exit 1
+fi
 
 stamp="$(TZ=Asia/Seoul date +%Y%m%d-%H%M%S)"
 work="$(mktemp -d)"

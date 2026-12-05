@@ -58,6 +58,26 @@ class LoginAllowlistTest {
   }
 
   @Test
+  @DisplayName("같은 계정이 두 번 있으면 만들 수 없고, 제공자 사용자 ID는 255자·표시 이름은 40자까지 받는다")
+  void rejectsDuplicatesAndLongValues() {
+    LoginAllowlist.Entry owner = new LoginAllowlist.Entry(OAuthProvider.GOOGLE, "1", "주인");
+    assertThatThrownBy(
+            () ->
+                new LoginAllowlist(
+                    ReleaseMode.PERSONAL,
+                    List.of(owner, new LoginAllowlist.Entry(OAuthProvider.GOOGLE, "1", "다른 이름"))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("duplicate");
+
+    assertThat(new LoginAllowlist.Entry(OAuthProvider.GOOGLE, "9".repeat(255), "가".repeat(40)))
+        .isNotNull();
+    assertThatThrownBy(() -> new LoginAllowlist.Entry(OAuthProvider.GOOGLE, "9".repeat(256), "주인"))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> new LoginAllowlist.Entry(OAuthProvider.GOOGLE, "1", "가".repeat(41)))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
   @DisplayName("T77: 목록이 빈 채로 personal로 띄우면 앱이 시작하지 않는다. 모르는 모드도 시작하지 않는다")
   void personalWithoutListDoesNotStart() {
     assertThatThrownBy(() -> start("--lottery.release-mode=personal"))

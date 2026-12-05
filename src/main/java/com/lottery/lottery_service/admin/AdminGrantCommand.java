@@ -123,12 +123,15 @@ public class AdminGrantCommand implements ApplicationRunner {
     return outcome == AdminMfaStore.Outcome.OK ? 0 : 1;
   }
 
-  private void printEnrollment(Optional<AdminMfaStore.Enrollment> enrollment) {
+  private void printEnrollment(Optional<AdminGrants.CommandEnrollment> enrollment) {
     if (enrollment.isEmpty()) {
       out.println("이미 등록을 마친 인증 앱이 있어 새로 등록하지 않았습니다. 바꾸려면 reset-mfa를 실행하세요.");
       return;
     }
-    AdminMfaStore.Enrollment e = enrollment.get();
+    if (enrollment.get().replacedUnconfirmed()) {
+      out.println("확인 전 등록을 새 것으로 바꿨습니다. 인증 앱에 넣은 이전 항목은 지우세요.");
+    }
+    AdminMfaStore.Enrollment e = enrollment.get().enrollment();
     out.println("인증 앱 등록 정보입니다. 지금 한 번만 보입니다. 화면을 저장하거나 로그로 남기지 마세요.");
     out.println();
     out.print(TerminalQr.render(e.otpauthUri()));
