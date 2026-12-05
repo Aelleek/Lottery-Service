@@ -94,6 +94,9 @@ public class OperatorAlertJobHandler implements JobHandler {
       case "PENSION_ROUND_IRREGULAR" -> "[연금복권 일정 변경] "
           + payload.path("roundNo").asInt()
           + "회 판매 마감이 직전 회차 + 7일이 아닙니다. 공식 값으로 만들었습니다.";
+      case "PENSION_RESULT_DELAYED" -> "[연금복권 결과 지연] "
+          + payload.path("roundNo").asInt()
+          + "회 결과가 추첨 다음 날 12:00까지 게시되지 않았습니다. 원천을 확인하고 필요하면 직접 등록해 주세요.";
       case "MESSAGE_UNRESOLVED" -> "[접수 확인 종결] "
           + (payload.path("roundNo").isNumber() ? payload.path("roundNo").asInt() + "회" : "인증")
           + " 메시지 "
