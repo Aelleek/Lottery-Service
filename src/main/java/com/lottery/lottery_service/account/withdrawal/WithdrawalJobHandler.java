@@ -98,7 +98,8 @@ public class WithdrawalJobHandler implements JobHandler {
         }
       }
       case 1 -> {
-        if (deleteRecords(in, ids) == RECORD_BATCH) {
+        if (deleteRecords(in, ids) == RECORD_BATCH
+            || deletePensionRecords(in, ids) == RECORD_BATCH) {
           return next(1, guests);
         }
       }
@@ -177,6 +178,28 @@ public class WithdrawalJobHandler implements JobHandler {
         args);
     jdbc.update("DELETE FROM winning_evaluation WHERE record_id IN (" + ids + ")", args);
     jdbc.update("DELETE FROM lotto_record WHERE id IN (" + ids + ")", args);
+    return records.size();
+  }
+
+  /** 연금복권 기록을 로또 기록과 같은 단계에서 묶음으로 지운다(12 8절). */
+  private int deletePensionRecords(String in, Object[] subjects) {
+    List<Long> records =
+        jdbc.queryForList(
+            "SELECT id FROM pension_record WHERE owner_subject_id IN ("
+                + in
+                + ") ORDER BY id LIMIT "
+                + RECORD_BATCH
+                + " FOR UPDATE",
+            Long.class,
+            subjects);
+    if (records.isEmpty()) {
+      return 0;
+    }
+    jdbc.update(
+        "DELETE FROM pension_record WHERE id IN ("
+            + String.join(",", Collections.nCopies(records.size(), "?"))
+            + ")",
+        records.toArray());
     return records.size();
   }
 
