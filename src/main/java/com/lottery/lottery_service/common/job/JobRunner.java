@@ -72,6 +72,12 @@ public class JobRunner {
         if (step instanceof JobStep.Done) {
           return Optional.of(JobState.SUCCEEDED);
         }
+        if (step instanceof JobStep.RetryAt) {
+          return Optional.of(JobState.RETRY_WAIT);
+        }
+        if (step instanceof JobStep.Dead) {
+          return Optional.of(JobState.DEAD);
+        }
         cursor = ((JobStep.Continue) step).cursorJson();
       }
     } catch (LeaseLostException e) {
@@ -92,6 +98,10 @@ public class JobRunner {
   private JobStep save(JobLease lease, JobStep step) {
     if (step instanceof JobStep.Continue c) {
       jobs.saveProgress(lease, c.cursorJson());
+    } else if (step instanceof JobStep.RetryAt r) {
+      jobs.defer(lease, r.errorCode(), r.at(), r.cursorJson());
+    } else if (step instanceof JobStep.Dead d) {
+      jobs.kill(lease, d.errorCode());
     } else {
       jobs.complete(lease);
     }

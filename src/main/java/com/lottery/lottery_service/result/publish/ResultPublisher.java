@@ -6,6 +6,8 @@ import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.common.error.ErrorDetails;
 import com.lottery.lottery_service.common.job.JobStore;
+import com.lottery.lottery_service.config.ReleaseMode;
+import com.lottery.lottery_service.notification.personal.PersonalNotificationJobHandler;
 import com.lottery.lottery_service.result.domain.WinningNumbers;
 import com.lottery.lottery_service.result.source.OfficialDraw;
 import com.lottery.lottery_service.result.source.RankPrize;
@@ -18,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -40,19 +43,33 @@ public class ResultPublisher {
   private final JobStore jobs;
   private final PrizeProperties prizes;
   private final Clock clock;
+  private final boolean personal;
 
-  /** 게시기를 만든다. */
+  /** 공개 출시 모드로 게시기를 만든다. */
   public ResultPublisher(
       JdbcTemplate jdbc,
       PlatformTransactionManager transactionManager,
       JobStore jobs,
       PrizeProperties prizes,
       Clock clock) {
+    this(jdbc, transactionManager, jobs, prizes, clock, ReleaseMode.PUBLIC);
+  }
+
+  /** 게시기를 만든다. {@code personal}이면 게시할 때 개인 당첨 알림 job을 같은 트랜잭션에 등록한다(11 6절). */
+  @Autowired
+  public ResultPublisher(
+      JdbcTemplate jdbc,
+      PlatformTransactionManager transactionManager,
+      JobStore jobs,
+      PrizeProperties prizes,
+      Clock clock,
+      ReleaseMode mode) {
     this.jdbc = jdbc;
     this.tx = new TransactionTemplate(transactionManager);
     this.jobs = jobs;
     this.prizes = prizes;
     this.clock = clock;
+    this.personal = mode.personal();
   }
 
   /**
@@ -233,6 +250,13 @@ public class ResultPublisher {
         "result:" + resultId,
         "{\"resultId\":" + resultId + ",\"roundNo\":" + roundNo + "}",
         clock.instant());
+    if (personal) {
+      jobs.enqueue(
+          PersonalNotificationJobHandler.JOB,
+          PersonalNotificationJobHandler.dedupeKey(PersonalNotificationJobHandler.LOTTO, roundNo),
+          PersonalNotificationJobHandler.payload(PersonalNotificationJobHandler.LOTTO, roundNo),
+          clock.instant());
+    }
   }
 
   private long insertResult(

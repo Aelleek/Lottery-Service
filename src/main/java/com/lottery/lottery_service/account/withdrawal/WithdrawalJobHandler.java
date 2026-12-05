@@ -128,6 +128,7 @@ public class WithdrawalJobHandler implements JobHandler {
             "DELETE FROM delivery_message WHERE member_id = ? AND purpose = 'VERIFICATION'",
             memberId);
         jdbc.update("DELETE FROM verification_challenge WHERE member_id = ?", memberId);
+        jdbc.update("DELETE FROM personal_notification WHERE member_id = ?", memberId);
       }
       case 6 -> {
         jdbc.update("DELETE FROM command_operation WHERE subject_id IN (" + in + ")", ids);

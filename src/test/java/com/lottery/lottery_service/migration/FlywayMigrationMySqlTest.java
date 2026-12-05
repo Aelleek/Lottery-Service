@@ -22,6 +22,8 @@ class FlywayMigrationMySqlTest extends MySqlContainerSupport {
   private static final Path SCHEMA = Path.of("docs/contracts/schema.sql");
   private static final Path V1 =
       Path.of("src/main/resources/db/migration/V1__first_release_schema.sql");
+  private static final Path V2 =
+      Path.of("src/main/resources/db/migration/V2__personal_notification.sql");
 
   @Test
   @DisplayName("V1은 설계 스키마 파일과 내용이 같다")
@@ -30,7 +32,7 @@ class FlywayMigrationMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("빈 DB에 migration을 적용하면 설계 스키마의 테이블이 모두 생기고, 다시 적용해도 바뀌지 않는다")
+  @DisplayName("빈 DB에 migration을 적용하면 설계 스키마와 V2(개인 알림)의 테이블이 모두 생기고, 다시 적용해도 바뀌지 않는다")
   void migratesEmptyDatabase() throws Exception {
     String db = "flyway_empty";
     recreateDatabase(db);
@@ -38,13 +40,14 @@ class FlywayMigrationMySqlTest extends MySqlContainerSupport {
 
     MigrateResult first = flyway.migrate();
     assertThat(first.success).isTrue();
-    assertThat(first.migrationsExecuted).isEqualTo(1);
-    assertThat(first.targetSchemaVersion).isEqualTo("1");
+    assertThat(first.migrationsExecuted).isEqualTo(2);
+    assertThat(first.targetSchemaVersion).isEqualTo("2");
 
-    long expectedTables = countCreateTables(Files.readString(SCHEMA));
+    long expectedTables =
+        countCreateTables(Files.readString(SCHEMA)) + countCreateTables(Files.readString(V2));
     assertThat(countTables(db, "flyway_schema_history"))
         .isEqualTo(expectedTables)
-        .isEqualTo(26 + 2);
+        .isEqualTo(26 + 2 + 1);
 
     MigrateResult second = flyway.migrate();
     assertThat(second.migrationsExecuted).isZero();
