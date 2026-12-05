@@ -174,6 +174,8 @@ k >= 1              → (8 - k)등   (k = 5이면 3등, k = 1이면 7등)
 | `POST /admin/pension/results/{resultId}/publication` | 격리 행을 새 게시본으로 승인. 게시 버전과 사유 필수 | ADMIN |
 | `POST /admin/pension/rounds/{round}/results` | 결과 직접 등록. 사유, 최근 5분 재인증, 게시 버전 필수 | ADMIN. 이미 게시됐으면 409 `RESULT_ALREADY_PUBLISHED` |
 
+화면(2026-12-05 단계 14): 회원 화면은 `pension.html`(추천 방식 선택과 5장 추천, 내 기록과 구매 표시·취소, 직접 등록. "1~5조 모두"는 같은 6자리 5장을 한 요청으로 보냄)과 `pension-results.html`(회차 결과와 등수표, 저장 없는 즉시 확인 20장)이다. 관리자 화면은 `admin-pension.html`(회차 결과 목록과 격리 승인, 조·6자리·보너스를 두 번 넣는 직접 등록)이고, 관리자 인증은 `admin.html`에서 한다. 상단 메뉴에 로또와 함께 둔다.
+
 ## 10. 외부 원천
 
 모두 `https://www.dhlottery.co.kr` 아래의 GET 요청이고 JSON을 돌려준다. 공식 공개 API가 아니라 공식 화면이 부르는 주소라서 예고 없이 바뀔 수 있다. 바뀌면 수집 실패가 되고 6.1의 지연 알림이 알려 준다.

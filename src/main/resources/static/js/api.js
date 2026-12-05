@@ -141,5 +141,24 @@ const Ui = (() => {
     return state;
   }
 
-  return { el, clear, showError, balls, time, header };
+  /** 연금복권 한 장(조와 6자리). 6자리는 문자열 그대로 보인다. */
+  function ticket(t) {
+    const box = el('div', null, 'balls');
+    box.appendChild(el('span', t.group + '조', 'ball group'));
+    for (const d of t.digits) {
+      box.appendChild(el('span', d, 'ball digit'));
+    }
+    return box;
+  }
+
+  const PENSION_RANK = {
+    FIRST: '1등', SECOND: '2등', BONUS: '보너스', THIRD: '3등', FOURTH: '4등',
+    FIFTH: '5등', SIXTH: '6등', SEVENTH: '7등', NONE: '낙첨'
+  };
+
+  function pensionRank(rank) {
+    return PENSION_RANK[rank] || '';
+  }
+
+  return { el, clear, showError, balls, ticket, pensionRank, time, header };
 })();
