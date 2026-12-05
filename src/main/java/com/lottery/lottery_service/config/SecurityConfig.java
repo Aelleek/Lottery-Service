@@ -20,6 +20,7 @@ import com.lottery.lottery_service.common.web.OriginGuard;
 import com.lottery.lottery_service.common.web.SecurityHeaders;
 import java.time.Clock;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -42,6 +43,7 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
  * Spring 기본 방식 대신 {@link CsrfFilter}가 서명 토큰으로 확인한다(D-051).
  */
 @Configuration
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 public class SecurityConfig {
 
   /** 응답에 붙이는 CSP(03 6.2, C-29). 인라인 스크립트·스타일을 쓰지 않는 것을 전제로 한다. */
