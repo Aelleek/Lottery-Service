@@ -10,10 +10,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   const purchasedInput = document.getElementById('purchased');
   let cursor = null;
   let query = {};
+  let generation = 0;
   const pendingKeys = new Map();
 
   if (!state || state.kind !== 'MEMBER') {
-    info.textContent = '로그인하면 내 기록을 볼 수 있습니다.';
+    info.textContent = state ? '로그인하면 내 기록을 볼 수 있습니다.' : '로그인 상태를 확인하지 못했습니다. 잠시 뒤 새로고침해 주세요.';
     document.getElementById('register').classList.add('hidden');
     return;
   }
@@ -35,9 +36,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function load(reset) {
     listError.classList.add('hidden');
     if (reset) {
+      generation += 1;
       cursor = null;
       Ui.clear(list);
     }
+    const mine = generation;
+    more.disabled = true;
     const params = new URLSearchParams();
     if (query.round) {
       params.set('round', query.round);
@@ -52,10 +56,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       page = (await Api.request('GET', '/me/lotto/records' + (params.toString() ? '?' + params : ''))).data;
     } catch (e) {
-      Ui.showError(listError, e);
-      more.classList.add('hidden');
+      if (mine === generation) {
+        Ui.showError(listError, e);
+        more.disabled = false;
+        if (reset) {
+          more.classList.add('hidden');
+        }
+      }
       return;
     }
+    if (mine !== generation) {
+      return;
+    }
+    more.disabled = false;
     if (page.emptyReason === 'NO_CURRENT_RECORDS') {
       window.location.assign('/lotto.html');
       return;
@@ -75,7 +88,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     const item = Ui.el('li');
     item.appendChild(Ui.balls(record.numbers));
     const meta = Ui.el('div', null, 'row');
-    meta.appendChild(Ui.el('span', record.purchased ? '구매' : (record.recommended ? '추천' : ''), 'muted'));
+    const origin = [];
+    if (record.recommended) {
+      origin.push('추천');
+    }
+    if (record.purchased) {
+      origin.push('구매');
+    }
+    meta.appendChild(Ui.el('span', origin.join('·'), 'muted'));
     meta.appendChild(Ui.el('span', evaluationText(record.evaluation)));
     if (record.purchased) {
       const cancel = Ui.el('button', '구매 취소', 'secondary');
@@ -100,6 +120,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   async function cancelPurchase(record, button) {
+    const question = record.recommended
+      ? '구매 표시를 풉니다. 추천받은 번호 기록은 남습니다. 계속할까요?'
+      : '직접 등록한 번호를 지웁니다. 계속할까요?';
+    if (!window.confirm(question)) {
+      return;
+    }
     button.disabled = true;
     const name = 'cancel:' + record.recordId + ':' + record.version;
     try {
@@ -115,8 +141,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (!e.retryable) {
         pendingKeys.delete(name);
       }
-      Ui.showError(listError, e);
       button.disabled = false;
+      if (e.code === 'VERSION_CONFLICT') {
+        await load(true);
+      }
+      Ui.showError(listError, e);
     }
   }
 
@@ -126,12 +155,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (button) {
       button.disabled = true;
     }
-    const name = 'register:' + round + ':' + JSON.stringify(sets);
+    let name = null;
     try {
       let targetRound = round;
       if (!targetRound) {
         targetRound = (await Api.request('GET', '/lotto/context')).data.currentRound;
       }
+      name = 'register:' + targetRound + ':' + JSON.stringify(sets);
       const token = await Api.commandToken('REGISTER_PURCHASE');
       const res = await Api.command('POST', '/me/lotto/purchases', {
         token,
@@ -151,7 +181,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       await load(true);
     } catch (e) {
-      if (!e.retryable) {
+      if (name && !e.retryable) {
         pendingKeys.delete(name);
       }
       Ui.showError(target, e);
@@ -186,7 +216,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       Ui.showError(target, { message: '1~45 사이의 서로 다른 번호 6개를 넣어 주세요.' });
       return;
     }
-    register(query.round ? Number(query.round) : null, [numbers]);
+    register(query.round ? Number(query.round) : null, [numbers], event.submitter || document.querySelector('#register button'));
   });
 
   more.addEventListener('click', () => load(false));

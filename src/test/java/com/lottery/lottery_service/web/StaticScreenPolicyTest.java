@@ -26,13 +26,15 @@ class StaticScreenPolicyTest {
   private static final Pattern EVENT_ATTR =
       Pattern.compile("\\son[a-z]+\\s*=", Pattern.CASE_INSENSITIVE);
   private static final Pattern REMOTE =
-      Pattern.compile("(src|href)\\s*=\\s*\"(https?:)?//", Pattern.CASE_INSENSITIVE);
+      Pattern.compile("(src|href)\\s*=\\s*['\"]?(https?:)?//", Pattern.CASE_INSENSITIVE);
+  private static final Pattern FORM_TARGET =
+      Pattern.compile("\\s(action|formaction)\\s*=", Pattern.CASE_INSENSITIVE);
   private static final Pattern HTML_SINK =
       Pattern.compile(
           "innerHTML|outerHTML|insertAdjacentHTML|document\\.write|\\beval\\(|new Function\\(");
 
   @Test
-  @DisplayName("HTML에는 인라인 스크립트·스타일·이벤트 처리기와 외부 스크립트가 없다")
+  @DisplayName("HTML에는 인라인 스크립트·스타일·이벤트 처리기, 외부 주소, 폼 전송 주소가 없다")
   void htmlHasNoInlineCode() throws IOException {
     List<Path> pages = files(".html");
     assertThat(pages).isNotEmpty();
@@ -43,6 +45,7 @@ class StaticScreenPolicyTest {
       assertThat(STYLE_ATTR.matcher(html).find()).as(page + " style attribute").isFalse();
       assertThat(EVENT_ATTR.matcher(html).find()).as(page + " event attribute").isFalse();
       assertThat(REMOTE.matcher(html).find()).as(page + " remote resource").isFalse();
+      assertThat(FORM_TARGET.matcher(html).find()).as(page + " form target").isFalse();
     }
   }
 

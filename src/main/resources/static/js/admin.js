@@ -27,10 +27,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     const box = document.getElementById('auth-result');
     const value = document.getElementById('code').value.trim();
     const body = /^[0-9]{6}$/.test(value) ? { code: value } : { recoveryCode: value };
+    const submit = event.submitter || document.querySelector('#auth-form button');
+    submit.disabled = true;
     try {
       const res = await Api.request('POST', '/admin/session', { body });
-      await Api.loadSession();
-      Api.session.csrfToken = res.data.csrfToken;
+      // 서버가 세션 ID를 바꿨으므로 응답의 새 토큰을 바로 쓴다. 세션을 다시 읽지 않는다.
+      Api.setCsrfToken(res.data.csrfToken);
       Ui.clear(box);
       box.classList.remove('hidden');
       box.appendChild(Ui.el('div', '인증했습니다. ' + Ui.time(res.data.expiresAt) + '까지 쓸 수 있습니다.', 'notice'));
@@ -38,6 +40,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       Ui.showError(box, e);
     } finally {
       document.getElementById('code').value = '';
+      submit.disabled = false;
     }
   });
 
@@ -100,8 +103,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (!e.retryable) {
         keys.delete(name);
       }
-      Ui.showError(error, e);
       button.disabled = false;
+      if (e.status === 409) {
+        await loadResults(current.round);
+      }
+      Ui.showError(error, e);
     }
   }
 
@@ -130,7 +136,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       Ui.showError(box, { message: '먼저 위에서 회차를 불러오세요.' });
       return;
     }
-    const name = 'manual:' + current.round + ':' + first.join(',') + ':' + bonus1 + ':' + current.publicationVersion;
+    const name = 'manual:' + current.round + ':' + first.join(',') + ':' + bonus1 + ':' + current.publicationVersion
+      + ':' + reason;
+    const submit = event.submitter || document.querySelector('#manual-form button[type=submit]');
+    submit.disabled = true;
     try {
       await Api.request('POST', '/admin/rounds/' + current.round + '/draw-results', {
         body: { numbers: first, bonus: bonus1, expectedPublicationVersion: current.publicationVersion, reason },
@@ -142,10 +151,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       box.appendChild(Ui.el('div', '등록하고 게시했습니다.', 'notice'));
       await loadResults(current.round);
     } catch (e) {
-      if (!e.retryable && e.code !== 'REAUTH_REQUIRED') {
+      if (!e.retryable) {
         keys.delete(name);
       }
+      if (e.status === 409) {
+        await loadResults(current.round);
+      }
       Ui.showError(box, e);
+    } finally {
+      submit.disabled = false;
     }
   });
 

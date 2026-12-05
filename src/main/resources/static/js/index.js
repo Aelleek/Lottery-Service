@@ -6,6 +6,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   const params = new URLSearchParams(window.location.search);
   if (params.get('login') === 'failed') {
     Ui.showError(document.getElementById('login-error'), { message: '로그인하지 못했습니다. 다시 시도해 주세요.' });
+  } else if (params.get('reauth') === 'failed') {
+    Ui.showError(document.getElementById('login-error'), {
+      message: '다시 로그인하지 못했습니다. 관리자 화면으로 돌아가 "다시 로그인"을 한 번 더 눌러 주세요.'
+    });
   }
   if (!state) {
     return;

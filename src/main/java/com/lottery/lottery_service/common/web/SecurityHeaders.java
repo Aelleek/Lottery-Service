@@ -12,7 +12,8 @@ public final class SecurityHeaders {
   /** CSP. 인라인 스크립트·스타일을 쓰지 않는 것을 전제로 한다. */
   public static final String CONTENT_SECURITY_POLICY =
       "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;"
-          + " connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+          + " connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';"
+          + " frame-ancestors 'none'";
 
   /** Permissions-Policy. */
   public static final String PERMISSIONS_POLICY = "camera=(self), microphone=(), geolocation=()";
