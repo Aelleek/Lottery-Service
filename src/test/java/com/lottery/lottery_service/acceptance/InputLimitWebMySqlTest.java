@@ -381,6 +381,7 @@ class InputLimitWebMySqlTest extends MySqlContainerSupport {
         "CANCEL_PENSION_PURCHASE",
         "{\"expectedVersion\":\"0\"}"
       },
+      {"POST", "/pension/recommendations", "RECOMMEND_PENSION", "{\"round\":345,\"mode\":\"SET\"}"},
       {"DELETE", "/me/account", "WITHDRAW", ""}
     };
     for (String[] command : commands) {

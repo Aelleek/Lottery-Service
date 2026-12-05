@@ -30,11 +30,11 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-/** 연금복권 구매 등록 API를 실제 보안 필터, 명령 토큰, MySQL로 확인한다(12 5·9절). */
+/** 연금복권 회원 API(추천, 구매 등록·취소)를 실제 보안 필터, 명령 토큰, MySQL로 확인한다(12 4·5·9절). */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(OpenApiContract.Config.class)
-class PensionPurchaseWebMySqlTest extends MySqlContainerSupport {
+class PensionMemberWebMySqlTest extends MySqlContainerSupport {
 
   private static final String DB = "pension_purchase_web";
 
@@ -197,6 +197,72 @@ class PensionPurchaseWebMySqlTest extends MySqlContainerSupport {
                 Long.class,
                 recordId))
         .isZero();
+  }
+
+  @Test
+  @DisplayName("T71: 세트 추천은 같은 6자리의 1~5조를 저장하고, 같은 요청 재전송·명령 조회는 같은 5장이다. 마감한 회차 추천은 409이고 저장 0")
+  void recommendsPensionTickets() throws Exception {
+    jdbc.update(
+        "INSERT IGNORE INTO pension_round (round_no, sales_open_at, sales_close_at, draw_at) VALUES"
+            + " (344, NOW(6) - INTERVAL 8 DAY, NOW(6) - INTERVAL 1 DAY, NOW(6) - INTERVAL 1 DAY),"
+            + " (345, NOW(6) - INTERVAL 1 DAY, NOW(6) + INTERVAL 6 DAY, NOW(6) + INTERVAL 6 DAY)");
+    MemberPrincipal member =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.GOOGLE, "pension-picker"), OAuthProvider.GOOGLE);
+    Login login = login(member);
+    String token = token(login, member, "RECOMMEND_PENSION");
+    String key = UUID.randomUUID().toString();
+
+    MvcResult first =
+        mvc.perform(recommend(login, member, token, key, "{\"round\":345,\"mode\":\"SET\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.tickets.length()").value(5))
+            .andExpect(jsonPath("$.data.tickets[0].ticket.group").value(1))
+            .andExpect(jsonPath("$.data.tickets[4].ticket.group").value(5))
+            .andReturn();
+    JsonNode tickets = body(first).get("data").get("tickets");
+    String digits = tickets.get(0).get("ticket").get("digits").asString();
+    for (JsonNode t : tickets) {
+      assertThat(t.get("ticket").get("digits").asString()).isEqualTo(digits);
+    }
+    mvc.perform(recommend(login, member, token, key, "{\"round\":345,\"mode\":\"SET\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.tickets[2].ticket.digits").value(digits));
+    mvc.perform(
+            get("/api/v1/operations/" + body(first).get("operationId").asString())
+                .cookie(login.session())
+                .with(oauth2Login().oauth2User(member)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.tickets[3].ticket.digits").value(digits));
+
+    mvc.perform(
+            recommend(
+                login,
+                member,
+                token(login, member, "RECOMMEND_PENSION"),
+                UUID.randomUUID().toString(),
+                "{\"round\":344,\"mode\":\"SEPARATE\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("ROUND_CHANGED"));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pension_record r JOIN actor_subject s ON s.id = r.owner_subject_id"
+                    + " WHERE s.member_id = ? AND r.round_no = 344",
+                Long.class,
+                member.memberId()))
+        .isZero();
+  }
+
+  private MockHttpServletRequestBuilder recommend(
+      Login login, MemberPrincipal member, String token, String key, String content) {
+    return post("/api/v1/pension/recommendations")
+        .cookie(login.session())
+        .with(oauth2Login().oauth2User(member))
+        .header("X-CSRF-TOKEN", login.csrf())
+        .header("X-Command-Token", token)
+        .header("Idempotency-Key", key)
+        .contentType("application/json")
+        .content(content);
   }
 
   private record Login(Cookie session, String csrf) {}

@@ -1040,6 +1040,52 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/VersionInput'
+  /pension/recommendations:
+    post:
+      operationId: recommendPension
+      summary: 연금복권 번호 5장 추천
+      description: 회원만. SEPARATE는 장마다 따로, SET은 같은 6자리의 1~5조. 같은 회원·회차에 이미 기록이 있는 번호는 주지 않는다. 같은 요청을 다시 보내면 같은 5장, 판매 회차가 아니거나 저장 순간 마감이 지났으면 409 ROUND_CHANGED(12 4절).
+      security:
+      - MemberSession: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionRecommendationSuccess'
+        '202':
+          description: 진행 중인 동일 명령
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '410':
+          $ref: '#/components/responses/410'
+        '503':
+          $ref: '#/components/responses/503'
+        '403':
+          $ref: '#/components/responses/403'
+        '401':
+          $ref: '#/components/responses/401'
+        '429':
+          $ref: '#/components/responses/429'
+        '409':
+          $ref: '#/components/responses/409'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CommandToken'
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PensionRecommendationInput'
   /pension/context:
     get:
       operationId: getPensionContext
@@ -1471,6 +1517,7 @@ components:
           - WITHDRAW
           - REGISTER_PENSION_PURCHASE
           - CANCEL_PENSION_PURCHASE
+          - RECOMMEND_PENSION
         round: *id006
         scheduleVersion: *id007
       required:
@@ -2287,6 +2334,7 @@ components:
       - $ref: '#/components/schemas/PreferenceSuccess'
       - $ref: '#/components/schemas/ImportSuccess'
       - $ref: '#/components/schemas/PensionPurchaseSuccess'
+      - $ref: '#/components/schemas/PensionRecommendationSuccess'
     SessionState:
       type: object
       additionalProperties: false
@@ -2679,6 +2727,73 @@ components:
           required:
           - round
           - items
+        serverTime:
+          type: string
+          format: date-time
+      required:
+      - operationId
+      - status
+      - data
+      - serverTime
+    PensionRecommendationInput:
+      type: object
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          minimum: 1
+          description: 화면이 본 판매 회차
+        mode:
+          type: string
+          enum:
+          - SEPARATE
+          - SET
+      required:
+      - round
+      - mode
+    PensionRecommendationSuccess:
+      type: object
+      additionalProperties: false
+      properties:
+        operationId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - SUCCEEDED
+        data:
+          type: object
+          additionalProperties: false
+          properties:
+            round:
+              type: integer
+              minimum: 1
+            mode:
+              type: string
+              enum:
+              - SEPARATE
+              - SET
+            tickets:
+              type: array
+              minItems: 5
+              maxItems: 5
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  recordId:
+                    type: string
+                    format: uuid
+                  ticket:
+                    $ref: '#/components/schemas/PensionTicket'
+                required:
+                - recordId
+                - ticket
+          required:
+          - round
+          - mode
+          - tickets
         serverTime:
           type: string
           format: date-time

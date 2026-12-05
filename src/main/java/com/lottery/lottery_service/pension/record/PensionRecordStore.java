@@ -175,6 +175,15 @@ public class PensionRecordStore {
     }
   }
 
+  /**
+   * 회원 주체 행을 잠근다. 같은 회원의 등록·취소·추천을 차례로 처리한다. 호출한 쪽 트랜잭션 안에서 부른다.
+   *
+   * @throws BusinessException 회원 주체가 아니면 {@code FORBIDDEN}
+   */
+  public void lockMember(long subjectId) {
+    lockMemberSubject(subjectId);
+  }
+
   private void lockMemberSubject(long subjectId) {
     List<String> kinds =
         jdbc.queryForList(
