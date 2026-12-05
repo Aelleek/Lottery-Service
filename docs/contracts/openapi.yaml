@@ -1159,6 +1159,109 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/PensionCheckInput'
+  /admin/pension/rounds/{round}/results:
+    get:
+      operationId: listPensionResults
+      summary: 연금복권 회차의 게시본과 격리 행 목록
+      description: OPERATOR 이상. 승인·직접 등록에 쓸 현재 게시 버전을 함께 준다(12 6.2).
+      security:
+      - AdminSession: []
+      parameters:
+      - $ref: '#/components/parameters/roundPath'
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionAdminResults'
+        '400':
+          $ref: '#/components/responses/400'
+        '401':
+          $ref: '#/components/responses/401'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
+    post:
+      operationId: registerManualPensionResult
+      summary: 연금복권 결과 직접 등록
+      description: 결과 원천이 회차를 주지 않을 때 ADMIN이 공식 발표를 보고 등록한다. 최근 5분 재인증과 사유가 필요하다. 이미 게시됐으면 409 RESULT_ALREADY_PUBLISHED, 추첨 전이면 409 DRAW_NOT_FINISHED, 게시 버전이 다르면 409 VERSION_CONFLICT(12 6.2).
+      security:
+      - AdminSession: []
+      parameters:
+      - $ref: '#/components/parameters/roundPath'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PensionManualResultInput'
+      responses:
+        '201':
+          description: 등록하고 게시함
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionResult'
+        '400':
+          $ref: '#/components/responses/400'
+        '401':
+          $ref: '#/components/responses/401'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '409':
+          $ref: '#/components/responses/409'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
+  /admin/pension/results/{resultId}/publication:
+    post:
+      operationId: publishQuarantinedPensionResult
+      summary: 격리된 연금복권 결과 승인
+      description: ADMIN만. 현재 게시 버전이 다르면 409 VERSION_CONFLICT. 이전 게시본은 SUPERSEDED가 되고 정정 알림은 보내지 않는다(12 6.2).
+      security:
+      - AdminSession: []
+      parameters:
+      - $ref: '#/components/parameters/resultIdPath'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationInput'
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionResult'
+        '400':
+          $ref: '#/components/responses/400'
+        '401':
+          $ref: '#/components/responses/401'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '409':
+          $ref: '#/components/responses/409'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
 components:
   # 재인증은 헤더 증명 없이 서버 세션의 재인증 시각으로 확인한다(03 6.3, C-31). 로그인 시작
   # /oauth2/authorization/{provider}?reauth=true로 다시 인증하고, 민감한 API는 그 시각이 5분 안인지 본다.
@@ -2622,6 +2725,92 @@ components:
       - notificationsFailed
       - calculationVersion
       - asOf
+    PensionManualResultInput:
+      type: object
+      additionalProperties: false
+      properties:
+        first:
+          $ref: '#/components/schemas/PensionTicket'
+        bonusDigits:
+          type: string
+          pattern: ^[0-9]{6}$
+        expectedPublicationVersion:
+          type: string
+          pattern: ^[0-9]+$
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+      required:
+      - first
+      - bonusDigits
+      - expectedPublicationVersion
+      - reason
+    PensionAdminResults:
+      type: object
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          minimum: 1
+        publicationVersion:
+          type: string
+          pattern: ^[0-9]+$
+        results:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              resultId:
+                type: string
+                format: uuid
+              revision:
+                type: integer
+                minimum: 1
+              state:
+                type: string
+                enum:
+                - VERIFIED
+                - QUARANTINED
+                - SUPERSEDED
+              source:
+                type: string
+                enum:
+                - API
+                - MANUAL
+              first:
+                $ref: '#/components/schemas/PensionTicket'
+              bonusDigits:
+                type: string
+                pattern: ^[0-9]{6}$
+              fetchedAt:
+                type: string
+                format: date-time
+              publishedAt:
+                anyOf:
+                - type: string
+                  format: date-time
+                - type: 'null'
+              apiConfirmedAt:
+                anyOf:
+                - type: string
+                  format: date-time
+                - type: 'null'
+            required:
+            - resultId
+            - revision
+            - state
+            - source
+            - first
+            - bonusDigits
+            - fetchedAt
+            - publishedAt
+            - apiConfirmedAt
+      required:
+      - round
+      - publicationVersion
+      - results
     PensionContext:
       type: object
       additionalProperties: false

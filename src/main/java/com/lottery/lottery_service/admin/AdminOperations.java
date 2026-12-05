@@ -139,6 +139,25 @@ public class AdminOperations {
     }
   }
 
+  /**
+   * 권한 확인, 사유, 감사 기록으로 감싼 관리자 변경. 성공은 변경과 같은 트랜잭션에, 거부·실패는 따로 감사에 남긴다. 연금복권 관리자 API처럼 다른 패키지의 변경에도
+   * 쓴다.
+   *
+   * @throws BusinessException 권한이 없으면 {@code FORBIDDEN}, 사유가 틀리면 {@code VALIDATION_FAILED}, 그 밖은
+   *     변경이 던진 것
+   */
+  public void audited(
+      long actor,
+      AdminRole required,
+      String action,
+      String targetType,
+      String targetKey,
+      String reason,
+      String beforeJson,
+      Supplier<String> change) {
+    run(actor, required, action, targetType, targetKey, reason, beforeJson, change);
+  }
+
   private void run(
       long actor,
       AdminRole required,
