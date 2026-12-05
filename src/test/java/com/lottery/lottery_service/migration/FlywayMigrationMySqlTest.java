@@ -9,7 +9,9 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.output.MigrateResult;
@@ -22,13 +24,34 @@ class FlywayMigrationMySqlTest extends MySqlContainerSupport {
   private static final Path SCHEMA = Path.of("docs/contracts/schema.sql");
   private static final Path V1 =
       Path.of("src/main/resources/db/migration/V1__first_release_schema.sql");
-  private static final Path V2 =
-      Path.of("src/main/resources/db/migration/V2__personal_notification.sql");
 
   @Test
-  @DisplayName("V1은 설계 스키마 파일과 내용이 같다")
-  void v1MatchesDesignSchema() throws Exception {
-    assertThat(Files.readString(V1)).isEqualTo(Files.readString(SCHEMA));
+  @DisplayName("설계 스키마 파일로 만든 DB와 모든 migration으로 만든 DB는 테이블·컬럼·인덱스·제약이 같다(C-36)")
+  void schemaFileMatchesMigrations() throws Exception {
+    String fromFile = "schema_from_file";
+    String fromMigrations = "schema_from_migrations";
+    recreateDatabase(fromFile);
+    recreateDatabase(fromMigrations);
+    try (Connection c = openConnection(fromFile);
+        Statement st = c.createStatement()) {
+      for (String statement : statements(Files.readString(SCHEMA))) {
+        st.execute(statement);
+      }
+    }
+    flyway(fromMigrations).migrate();
+
+    for (String query : STRUCTURE) {
+      assertThat(structure(fromMigrations, query)).as(query).isEqualTo(structure(fromFile, query));
+    }
+    assertThat(structure(fromFile, STRUCTURE.get(0))).isNotEmpty();
+  }
+
+  @Test
+  @DisplayName("V1 migration은 고정한다. 첫 출시 설계 스키마의 테이블만 만들고 개인 사용 릴리스 뒤 테이블은 V2부터다")
+  void v1IsFrozen() throws Exception {
+    String v1 = Files.readString(V1);
+    assertThat(countCreateTables(v1)).isEqualTo(26 + 2);
+    assertThat(v1).doesNotContain("personal_notification");
   }
 
   @Test
@@ -43,8 +66,7 @@ class FlywayMigrationMySqlTest extends MySqlContainerSupport {
     assertThat(first.migrationsExecuted).isEqualTo(2);
     assertThat(first.targetSchemaVersion).isEqualTo("2");
 
-    long expectedTables =
-        countCreateTables(Files.readString(SCHEMA)) + countCreateTables(Files.readString(V2));
+    long expectedTables = countCreateTables(Files.readString(SCHEMA));
     assertThat(countTables(db, "flyway_schema_history"))
         .isEqualTo(expectedTables)
         .isEqualTo(26 + 2 + 1);
@@ -92,6 +114,62 @@ class FlywayMigrationMySqlTest extends MySqlContainerSupport {
         return rs.getLong(1);
       }
     }
+  }
+
+  /** 비교할 구조. flyway_schema_history는 뺀다. */
+  private static final List<String> STRUCTURE =
+      List.of(
+          "SELECT table_name, column_name, ordinal_position, column_type, is_nullable,"
+              + " column_default, extra, character_set_name, collation_name"
+              + " FROM information_schema.columns WHERE table_schema = ?"
+              + " AND table_name <> 'flyway_schema_history' ORDER BY table_name, ordinal_position",
+          "SELECT table_name, index_name, seq_in_index, column_name, non_unique"
+              + " FROM information_schema.statistics WHERE table_schema = ?"
+              + " AND table_name <> 'flyway_schema_history' ORDER BY table_name, index_name, seq_in_index",
+          "SELECT table_name, constraint_name, constraint_type"
+              + " FROM information_schema.table_constraints WHERE table_schema = ?"
+              + " AND table_name <> 'flyway_schema_history' ORDER BY table_name, constraint_name",
+          "SELECT constraint_name, check_clause FROM information_schema.check_constraints"
+              + " WHERE constraint_schema = ? ORDER BY constraint_name",
+          "SELECT table_name, constraint_name, column_name, referenced_table_name,"
+              + " referenced_column_name, ordinal_position FROM information_schema.key_column_usage"
+              + " WHERE table_schema = ? AND referenced_table_name IS NOT NULL"
+              + " ORDER BY table_name, constraint_name, ordinal_position");
+
+  private static List<String> structure(String db, String query) throws SQLException {
+    List<String> rows = new java.util.ArrayList<>();
+    try (Connection c = openConnection(null);
+        PreparedStatement ps = c.prepareStatement(query)) {
+      ps.setString(1, db);
+      try (ResultSet rs = ps.executeQuery()) {
+        int columns = rs.getMetaData().getColumnCount();
+        while (rs.next()) {
+          StringBuilder row = new StringBuilder();
+          for (int i = 1; i <= columns; i++) {
+            row.append(rs.getString(i)).append('|');
+          }
+          rows.add(row.toString());
+        }
+      }
+    }
+    return rows;
+  }
+
+  /** 줄 끝의 세미콜론으로 문장을 나누고 주석 줄을 뺀다. */
+  private static List<String> statements(String sql) {
+    List<String> out = new java.util.ArrayList<>();
+    StringBuilder current = new StringBuilder();
+    for (String line : sql.lines().toList()) {
+      if (line.isBlank() || line.stripLeading().startsWith("--")) {
+        continue;
+      }
+      current.append(line).append('\n');
+      if (line.stripTrailing().endsWith(";")) {
+        out.add(current.toString().trim().replaceAll(";$", ""));
+        current.setLength(0);
+      }
+    }
+    return out;
   }
 
   private static long countCreateTables(String sql) {

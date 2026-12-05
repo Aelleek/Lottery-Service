@@ -41,7 +41,7 @@ public class LoginAllowlist {
   /**
    * 목록으로 만든다.
    *
-   * @throws IllegalStateException {@code personal}인데 목록이 비었을 때
+   * @throws IllegalStateException {@code personal}인데 목록이 비었거나, 같은 (제공자, 제공자 사용자 ID)가 두 번 있을 때
    */
   public LoginAllowlist(ReleaseMode mode, List<Entry> entries) {
     this.mode = mode;
@@ -51,7 +51,9 @@ public class LoginAllowlist {
                 Collectors.toUnmodifiableMap(
                     e -> new Key(e.provider(), e.providerUserId()),
                     Function.identity(),
-                    (a, b) -> a));
+                    (a, b) -> {
+                      throw new IllegalStateException(PROPERTY + " has a duplicate entry");
+                    }));
     if (mode.personal() && this.entries.isEmpty()) {
       throw new IllegalStateException(
           "personal release mode needs a non-empty " + PROPERTY + " (config/access.yml)");
