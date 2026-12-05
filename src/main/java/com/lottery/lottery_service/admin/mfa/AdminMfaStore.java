@@ -125,6 +125,17 @@ public class AdminMfaStore {
     return new Enrollment(base32, uri, List.copyOf(codes));
   }
 
+  /** 권한이 살아 있는 관리자가 확인을 마친 인증 앱 등록을 가지고 있는지. */
+  public boolean enrolled(long memberId) {
+    Integer found =
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM admin_grant WHERE member_id = ? AND revoked_at IS NULL"
+                + " AND mfa_enrolled_at IS NOT NULL",
+            Integer.class,
+            memberId);
+    return found != null && found > 0;
+  }
+
   /** 등록한 인증 앱의 첫 코드를 확인해 등록을 마친다. */
   public Outcome confirm(long memberId, String code) {
     return check(memberId, code, true);

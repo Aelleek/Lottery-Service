@@ -9,6 +9,7 @@ import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.common.job.JobStore;
 import java.time.Clock;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.LongConsumer;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,6 +26,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class AdminGrants {
 
   private static final String TARGET = "ADMIN_GRANT";
+  private static final String ENROLL_REASON = "인증 앱 등록 시작(관리 명령)";
+  private static final String CONFIRM_REASON = "인증 앱 등록 확인(관리 명령)";
 
   private final JdbcTemplate jdbc;
   private final TransactionTemplate tx;
@@ -87,6 +90,56 @@ public class AdminGrants {
   public void resetMfaByCommand(UUID memberPublicId, String reason) {
     byCommand(
         memberPublicId, reason, "ADMIN_MFA_RESET_BY_COMMAND", t -> requireChanged(mfa.reset(t)));
+  }
+
+  /**
+   * 서버 관리 명령으로 인증 앱 등록을 시작한다(D-069, 11 7절). 부여·2차 인증 초기화 명령 뒤에 부른다. 확인을 마친 등록이 이미 있으면 바꾸지 않는다.
+   *
+   * @return 명령 출력에 한 번만 보일 비밀값과 복구 코드. 이미 확인을 마친 등록이 있으면 빈 값
+   * @throws BusinessException 대상 회원이 없거나 ACTIVE가 아니거나 권한이 없으면 {@code NOT_FOUND}
+   */
+  public Optional<AdminMfaStore.Enrollment> enrollByCommand(UUID memberPublicId) {
+    return tx.execute(
+        status -> {
+          long target = activeMember(memberPublicId);
+          String before = currentRole(target);
+          if (before == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "관리자 권한이 있는 회원이 아닙니다.");
+          }
+          if (mfa.enrolled(target)) {
+            return Optional.empty();
+          }
+          AdminMfaStore.Enrollment enrollment = mfa.enroll(target);
+          audit.record(
+              event(target, "ADMIN_MFA_ENROLL_BY_COMMAND", target, ENROLL_REASON, null, before));
+          return Optional.of(enrollment);
+        });
+  }
+
+  /**
+   * 서버 관리 명령으로 인증 앱의 첫 코드를 확인해 등록을 마친다(D-069, T80). 틀린 코드도 실패 횟수와 감사 기록(거부)에 남는다.
+   *
+   * @throws BusinessException 대상 회원이 없거나 ACTIVE가 아니면 {@code NOT_FOUND}
+   */
+  public AdminMfaStore.Outcome confirmByCommand(UUID memberPublicId, String code) {
+    return tx.execute(
+        status -> {
+          long target = activeMember(memberPublicId);
+          String before = currentRole(target);
+          AdminMfaStore.Outcome outcome = mfa.confirm(target, code);
+          audit.record(
+              event(
+                  target,
+                  "ADMIN_MFA_CONFIRM_BY_COMMAND",
+                  target,
+                  CONFIRM_REASON,
+                  null,
+                  before,
+                  outcome == AdminMfaStore.Outcome.OK
+                      ? AdminAuditOutcome.SUCCEEDED
+                      : AdminAuditOutcome.REJECTED));
+          return outcome;
+        });
   }
 
   private void byCommand(UUID memberPublicId, String reason, String action, LongConsumer apply) {
@@ -237,6 +290,17 @@ public class AdminGrants {
   /** 감사 기록. 대상 키는 거절 기록과 같은 회원 공개 ID이고, 바꾸기 전 역할(회수됐으면 null)을 남긴다. */
   private AdminAuditEvent event(
       long actor, String action, long target, String reason, AdminRole role, String before) {
+    return event(actor, action, target, reason, role, before, AdminAuditOutcome.SUCCEEDED);
+  }
+
+  private AdminAuditEvent event(
+      long actor,
+      String action,
+      long target,
+      String reason,
+      AdminRole role,
+      String before,
+      AdminAuditOutcome outcome) {
     String after = role == null ? null : "{\"role\":\"" + role.name() + "\"}";
     return new AdminAuditEvent(
         actor,
@@ -247,7 +311,7 @@ public class AdminGrants {
         reason,
         before,
         after,
-        AdminAuditOutcome.SUCCEEDED);
+        outcome);
   }
 
   private AdminRole roleOf(long target) {
