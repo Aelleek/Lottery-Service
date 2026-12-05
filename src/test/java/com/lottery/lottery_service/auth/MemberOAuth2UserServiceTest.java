@@ -10,7 +10,10 @@ import static org.mockito.Mockito.when;
 import com.lottery.lottery_service.account.AccountBlockedException;
 import com.lottery.lottery_service.account.AccountStore;
 import com.lottery.lottery_service.account.MemberLogin;
+import com.lottery.lottery_service.account.access.LoginAllowlist;
 import com.lottery.lottery_service.auth.extractor.KakaoUserInfoExtractor;
+import com.lottery.lottery_service.common.web.SecuritySignals;
+import com.lottery.lottery_service.config.ReleaseMode;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -75,7 +78,11 @@ class MemberOAuth2UserServiceTest {
   private MemberOAuth2UserService service(Map<String, Object> attributes) {
     OAuth2User delegateUser = new DefaultOAuth2User(List.of(), attributes, "id");
     return new MemberOAuth2UserService(
-        r -> delegateUser, List.of(new KakaoUserInfoExtractor()), accounts);
+        r -> delegateUser,
+        List.of(new KakaoUserInfoExtractor()),
+        accounts,
+        new LoginAllowlist(ReleaseMode.PUBLIC, List.of()),
+        new SecuritySignals());
   }
 
   private static OAuth2UserRequest request(String registrationId) {

@@ -46,6 +46,7 @@ out/
 /config/local-db.yml
 /config/integrations.yml
 /config/secrets.yml
+/config/access.yml
 
 # AI Agent 파일
 CLAUDE.md

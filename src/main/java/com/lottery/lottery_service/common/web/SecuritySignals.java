@@ -25,7 +25,9 @@ public class SecuritySignals {
     /** 출처 검사 거절. */
     ORIGIN_REJECTED,
     /** 관리자 역할이 없는 회원의 관리자 API 요청(2026-11-23 Q1). */
-    ADMIN_API_DENIED
+    ADMIN_API_DENIED,
+    /** 개인 사용 릴리스의 허용 목록 밖 로그인(11 4절). */
+    LOGIN_NOT_ALLOWED
   }
 
   /** 종류마다 기억하는 경로 수 상한. 넘는 경로는 {@link #OTHER_PATH}로 센다. */

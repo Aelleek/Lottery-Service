@@ -1,0 +1,178 @@
+package com.lottery.lottery_service.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+
+import com.lottery.lottery_service.common.web.SecuritySignals;
+import com.lottery.lottery_service.support.MySqlContainerSupport;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import jakarta.servlet.http.Cookie;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+/** 개인 사용 릴리스({@code personal})의 구글 로그인 허용 목록을 가짜 제공자로 끝까지 확인한다(11 4절, T77). */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
+class PersonalLoginWebMySqlTest extends MySqlContainerSupport {
+
+  private static final String DB = "personal_login";
+  private static final String SESSION_COOKIE = "__Host-lottery_session";
+  private static final String ALLOWED = "104400000000000000001";
+  private static final String STRANGER = "107700000000000000009";
+  private static final AtomicReference<String> PROVIDER_USER = new AtomicReference<>(ALLOWED);
+  private static final HttpServer PROVIDER = provider();
+
+  @Autowired private MockMvc mvc;
+  @Autowired private JdbcTemplate jdbc;
+  @Autowired private SecuritySignals signals;
+
+  @DynamicPropertySource
+  static void database(DynamicPropertyRegistry registry) throws SQLException {
+    recreateDatabase(DB);
+    registry.add("spring.datasource.url", () -> databaseUrl(DB));
+    registry.add("spring.datasource.username", MYSQL::getUsername);
+    registry.add("spring.datasource.password", MYSQL::getPassword);
+    registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
+    registry.add("spring.flyway.enabled", () -> "true");
+    registry.add("spring.session.jdbc.initialize-schema", () -> "never");
+    registry.add("lottery.api-v1.enabled", () -> "true");
+    registry.add("server.servlet.session.cookie.name", () -> SESSION_COOKIE);
+    registry.add("server.servlet.session.cookie.secure", () -> "true");
+    registry.add("lottery.release-mode", () -> "personal");
+    registry.add("lottery.access.allowed[0].provider", () -> "google");
+    registry.add("lottery.access.allowed[0].provider-user-id", () -> ALLOWED);
+    registry.add("lottery.access.allowed[0].display-name", () -> "주인");
+    String base = "http://127.0.0.1:" + PROVIDER.getAddress().getPort();
+    String prefix = "spring.security.oauth2.client.";
+    registry.add(prefix + "registration.google.client-id", () -> "fake-client");
+    registry.add(prefix + "registration.google.client-secret", () -> "fake-secret");
+    registry.add(
+        prefix + "registration.google.authorization-grant-type", () -> "authorization_code");
+    registry.add(
+        prefix + "registration.google.redirect-uri",
+        () -> "{baseUrl}/login/oauth2/code/{registrationId}");
+    registry.add(prefix + "registration.google.scope", () -> "profile");
+    registry.add(prefix + "provider.google.authorization-uri", () -> base + "/authorize");
+    registry.add(prefix + "provider.google.token-uri", () -> base + "/token");
+    registry.add(prefix + "provider.google.user-info-uri", () -> base + "/userinfo");
+    registry.add(prefix + "provider.google.user-name-attribute", () -> "sub");
+  }
+
+  @AfterAll
+  static void stopProvider() {
+    PROVIDER.stop(0);
+  }
+
+  @Test
+  @DisplayName("T77: 허용 목록 밖 구글 계정은 회원 행 없이 거절 화면에 그 계정 ID를 보이고, 로그에는 ID가 없다. 목록의 계정은 로그인한다")
+  void allowlist(CapturedOutput logs) throws Exception {
+    signals.drain();
+    PROVIDER_USER.set(STRANGER);
+    MvcResult start = mvc.perform(get("/oauth2/authorization/google")).andReturn();
+    MvcResult denied = callback(start);
+
+    assertThat(denied.getResponse().getStatus()).isEqualTo(403);
+    assertThat(denied.getResponse().getContentAsString(StandardCharsets.UTF_8))
+        .contains("허용되지 않은 계정입니다")
+        .contains("google:" + STRANGER);
+    assertThat(denied.getResponse().getHeader("Cache-Control")).isEqualTo("no-store");
+    assertThat(accounts(STRANGER)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM member", Long.class)).isZero();
+    mvc.perform(get("/api/v1/session").cookie(sessionCookie(start)))
+        .andExpect(jsonPath("$.kind").value("NONE"));
+    assertThat(logs.getAll()).doesNotContain(STRANGER).contains("not on allowlist");
+    assertThat(signals.drain().get(SecuritySignals.Kind.LOGIN_NOT_ALLOWED).count()).isEqualTo(1);
+
+    PROVIDER_USER.set(ALLOWED);
+    MvcResult allowedStart = mvc.perform(get("/oauth2/authorization/google")).andReturn();
+    MvcResult allowed = callback(allowedStart);
+    assertThat(allowed.getResponse().getStatus()).isEqualTo(302);
+    assertThat(allowed.getResponse().getHeader("Location")).doesNotContain("failed");
+    assertThat(accounts(ALLOWED)).isEqualTo(1);
+    mvc.perform(get("/api/v1/session").cookie(sessionCookie(allowed)))
+        .andExpect(jsonPath("$.kind").value("MEMBER"));
+  }
+
+  private MvcResult callback(MvcResult start) throws Exception {
+    return mvc.perform(
+            get("/login/oauth2/code/google")
+                .param("code", "fake-code")
+                .param("state", query(start.getResponse().getHeader("Location"), "state"))
+                .cookie(sessionCookie(start)))
+        .andReturn();
+  }
+
+  private long accounts(String providerUserId) {
+    return jdbc.queryForObject(
+        "SELECT COUNT(*) FROM oauth_account WHERE provider = 'GOOGLE' AND provider_user_id = ?",
+        Long.class,
+        providerUserId);
+  }
+
+  private static HttpServer provider() {
+    try {
+      HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+      server.createContext(
+          "/token",
+          exchange ->
+              json(
+                  exchange,
+                  "{\"access_token\":\"fake-at\",\"token_type\":\"bearer\",\"expires_in\":3600}"));
+      server.createContext(
+          "/userinfo", exchange -> json(exchange, "{\"sub\":\"" + PROVIDER_USER.get() + "\"}"));
+      server.start();
+      return server;
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  private static void json(HttpExchange exchange, String body) throws IOException {
+    byte[] out = body.getBytes(StandardCharsets.UTF_8);
+    exchange.getResponseHeaders().add("Content-Type", "application/json");
+    exchange.sendResponseHeaders(200, out.length);
+    exchange.getResponseBody().write(out);
+    exchange.close();
+  }
+
+  private static String query(String url, String name) {
+    for (String pair : url.substring(url.indexOf('?') + 1).split("&")) {
+      if (pair.startsWith(name + "=")) {
+        return URLDecoder.decode(pair.substring(name.length() + 1), StandardCharsets.UTF_8);
+      }
+    }
+    throw new IllegalStateException("missing query parameter");
+  }
+
+  private static Cookie sessionCookie(MvcResult result) {
+    String setCookie =
+        result.getResponse().getHeaders("Set-Cookie").stream()
+            .filter(c -> c.startsWith(SESSION_COOKIE + "="))
+            .reduce((first, second) -> second)
+            .orElseThrow();
+    return new Cookie(
+        SESSION_COOKIE, setCookie.substring(setCookie.indexOf('=') + 1, setCookie.indexOf(';')));
+  }
+}

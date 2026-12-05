@@ -68,6 +68,9 @@ public class WorkerScheduler {
   /** 보안 신호 알림 기준. 10분 동안 한 종류가 이 수를 넘으면 알린다(07 2.1절, 초기 설정값). */
   static final long SECURITY_SIGNAL_THRESHOLD = 1_000;
 
+  /** 허용 목록 밖 로그인 알림 기준. 10분 동안 이 수를 넘으면 알린다(11 4절, 초기 설정값 [미확인]). */
+  static final long LOGIN_NOT_ALLOWED_THRESHOLD = 20;
+
   private final JobRunner runner;
   private final JobStore jobs;
   private final RoundStore rounds;
@@ -239,7 +242,11 @@ public class WorkerScheduler {
     Map<SecuritySignals.Kind, SecuritySignals.Summary> drained = signals.drain();
     for (Map.Entry<SecuritySignals.Kind, SecuritySignals.Summary> e : drained.entrySet()) {
       SecuritySignals.Summary summary = e.getValue();
-      if (summary.count() <= SECURITY_SIGNAL_THRESHOLD) {
+      long threshold =
+          e.getKey() == SecuritySignals.Kind.LOGIN_NOT_ALLOWED
+              ? LOGIN_NOT_ALLOWED_THRESHOLD
+              : SECURITY_SIGNAL_THRESHOLD;
+      if (summary.count() <= threshold) {
         continue;
       }
       try {

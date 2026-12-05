@@ -242,6 +242,28 @@ class WorkerSchedulerTest {
   }
 
   @Test
+  @DisplayName("허용 목록 밖 로그인은 10분 동안 20건을 넘을 때(21건부터) 알린다(11 4절)")
+  void alertsLoginNotAllowedOverTwenty() {
+    for (int i = 0; i < 20; i++) {
+      signals.record(SecuritySignals.Kind.LOGIN_NOT_ALLOWED, "/login/oauth2/code");
+    }
+    scheduler().alertSecuritySignals();
+    verify(jobs, times(0)).enqueue(any(), any(), any(), any());
+
+    for (int i = 0; i < 21; i++) {
+      signals.record(SecuritySignals.Kind.LOGIN_NOT_ALLOWED, "/login/oauth2/code");
+    }
+    scheduler().alertSecuritySignals();
+    verify(jobs)
+        .enqueue(
+            JobStore.OPERATOR_ALERT,
+            "security-signal:LOGIN_NOT_ALLOWED:2026-11-14T12:00:00Z",
+            "{\"kind\":\"SECURITY_SIGNAL\",\"signal\":\"LOGIN_NOT_ALLOWED\",\"count\":21,"
+                + "\"topPath\":\"/login/oauth2/code\"}",
+            clock.instant());
+  }
+
+  @Test
   @DisplayName("보안 신호 알림 등록이 실패하면 그 합계를 다음 창으로 되돌려 다시 알릴 수 있다")
   void keepsSecuritySignalsWhenAlertFails() {
     for (int i = 0; i < 1_001; i++) {

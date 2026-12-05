@@ -216,6 +216,7 @@ public class OperatorAlertJobHandler implements JobHandler {
       case CSRF_REJECTED -> "CSRF 거절";
       case ORIGIN_REJECTED -> "출처 검사 거절";
       case ADMIN_API_DENIED -> "관리자 API 거부";
+      case LOGIN_NOT_ALLOWED -> "허용 목록 밖 로그인";
     };
   }
 
