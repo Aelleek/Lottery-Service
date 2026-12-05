@@ -1,250 +1,31 @@
 <!doctype html>
 <html lang="ko">
 <head>
-    <meta charset="utf-8" />
-    <title>Lottery Service</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <style>
-        /* ======= 스타일 ======= */
-        .topbar {
-          position: sticky;
-          top: 0;
-          display: flex;
-          align-items: center;
-          justify-content: center; /* 가운데 제목 */
-          height: 56px;
-          border-bottom: 1px solid #eee;
-          background: #fff;
-          font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-        }
-        .title { font-weight: 700; }
-
-        .actions {
-          position: absolute;
-          right: 16px;
-          top: 8px;
-          height: 40px;
-          display: flex;
-          align-items: center;
-          gap: 8px;
-        }
-        button {
-          border: 1px solid #ddd;
-          background: #fafafa;
-          padding: 8px 14px;
-          border-radius: 8px;
-          cursor: pointer;
-        }
-        button:hover { background: #f0f0f0; }
-
-        .container {
-          max-width: 960px;
-          margin: 24px auto;
-          padding: 0 16px;
-          color: #333;
-        }
-        .muted { color: #888; font-size: 14px; }
-
-        .card {
-          border: 1px solid #eee;
-          border-radius: 12px;
-          padding: 16px;
-          margin-top: 16px;
-        }
-        pre.result {
-          background: #fcfcfc;
-          border: 1px solid #eee;
-          padding: 12px;
-          border-radius: 8px;
-          overflow-x: auto;
-          white-space: pre-wrap;
-        }
-        .row { margin-top: 10px; display: flex; gap: 8px; align-items: center; }
-        .hidden { display: none; }
-    </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>로또 번호 기록</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="/js/api.js" defer></script>
+  <script src="/js/index.js" defer></script>
 </head>
 <body>
-<header class="topbar">
-    <div class="title">Lottery Service</div>
-    <div class="actions">
-        <button id="authButton">Login</button>
-    </div>
-</header>
-
-<main class="container">
-    <h2>메인 페이지</h2>
-    <p class="muted">로그인 전/후에 상단 우측 버튼만 바뀌고, 로그인/로그아웃 시 메인으로 돌아옵니다.</p>
-
-    <!-- 로그인 사용자 정보 표시 영역 -->
-    <section id="profileSection" class="card hidden">
-        <h3>내 정보</h3>
-        <div class="row">
-            <div id="profileSummary" class="muted">-</div>
-        </div>
-    </section>
-
-    <!-- 추천 영역 -->
+  <header class="top">
+    <a class="brand" href="/">로또 번호 기록</a>
+    <nav class="menu" aria-label="메뉴">
+      <a href="/lotto.html">로또 추천</a>
+      <a href="/records.html">내 기록</a>
+      <a href="/results.html">결과 확인</a>
+    </nav>
+    <div id="account"></div>
+  </header>
+  <main>
     <section class="card">
-        <h3>로또 번호 추천</h3>
-
-        <div class="row" style="margin-top:10px;">
-            <button id="btnMemberRec" disabled>회원 로또 번호 추천 받기</button>
-            <span class="muted" id="memberHint">(로그인 필요)</span>
-        </div>
-
-        <div class="row" style="margin-top:10px;">
-            <button id="btnGuestRec">비회원 로또 번호 추천 받기</button>
-        </div>
-
-        <pre id="resultBox" class="result hidden"></pre>
+      <h1>무작위 번호 추천과 내 번호 기록</h1>
+      <p>로또 번호를 무작위로 추천받거나 산 번호를 기록하고, 추첨 결과가 나오면 등수를 확인합니다.</p>
+      <p class="muted">추천 번호는 무작위로 뽑은 것이고 당첨 가능성을 높이지 않습니다.</p>
+      <div id="login-state" class="notice hidden"></div>
+      <div id="login-error" class="hidden"></div>
     </section>
-</main>
-
-<script>
-    /**
-     * [index.html]
-     * - 백엔드 변경 가정:
-     *   1) 서버가 @AuthenticationPrincipal 로 memberId를 식별 (프론트에서 memberId 전송 X)
-     *   2) 회원 추천:  POST /api/lotto/recommendations
-     *   3) 비회원 추천: POST /api/lotto/guests/recommendations
-     *   4) 인증 상태:  GET  /api/me  → { authenticated, memberId, name, nickname, ... }
-     *
-     * - CSRF:
-     *   CookieCsrfTokenRepository 사용 시 XSRF-TOKEN 쿠키를 헤더(X-XSRF-TOKEN)로 반영.
-     *   (서버에서 CSRF 비활성화 되어있어도 무해함)
-     */
-
-    const loginUrl = '/login';              // Spring Security 기본 로그인 엔드포인트
-    const meUrl    = '/api/me';             // 인증 상태/프로필 조회
-    const authedRecommendUrl = '/api/lotto/recommendations';
-    const guestRecommendUrl  = '/api/lotto/guests/recommendations';
-
-    const authBtn        = document.getElementById('authButton');
-    const btnMemberRec   = document.getElementById('btnMemberRec');
-    const btnGuestRec    = document.getElementById('btnGuestRec');
-    const memberHint     = document.getElementById('memberHint');
-    const resultBox      = document.getElementById('resultBox');
-    const profileSection = document.getElementById('profileSection');
-    const profileSummary = document.getElementById('profileSummary');
-
-    // ---- CSRF ----
-    function getCsrfTokenFromCookie() {
-      const m = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]*)/);
-      return m ? decodeURIComponent(m[1]) : null;
-    }
-
-    // 공통 JSON POST
-    async function postJson(url, payload) {
-      const token = getCsrfTokenFromCookie();
-      const res = await fetch(url, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-XSRF-TOKEN': token || ''
-        },
-        body: payload ? JSON.stringify(payload) : null
-      });
-      let body;
-      const text = await res.text();
-      try { body = JSON.parse(text); } catch { body = text; }
-      if (!res.ok) throw { status: res.status, body };
-      return body;
-    }
-
-    // 결과 표시
-    function showResult(obj) {
-      resultBox.classList.remove('hidden');
-      try {
-        resultBox.textContent = JSON.stringify(obj, null, 2);
-      } catch {
-        resultBox.textContent = String(obj);
-      }
-    }
-
-    // 인증 상태 갱신
-    async function refreshAuthState() {
-      try {
-        const res = await fetch(meUrl, { credentials: 'same-origin' });
-        const data = await res.json();
-        const isAuthed = !!data.authenticated;
-
-        // 버튼/힌트 업데이트
-        authBtn.textContent = isAuthed ? 'Logout' : 'Login';
-        authBtn.dataset.state = isAuthed ? 'logout' : 'login';
-        btnMemberRec.disabled = !isAuthed;
-        memberHint.textContent = isAuthed ? '(로그인됨)' : '(로그인 필요)';
-
-        // 프로필 영역
-        if (isAuthed) {
-          profileSection.classList.remove('hidden');
-          const summary = [
-            data.memberId ? `#${data.memberId}` : null,
-            data.nickname || data.name || null,
-            data.email || null
-          ].filter(Boolean).join(' · ');
-          profileSummary.textContent = summary || '로그인됨';
-        } else {
-          profileSection.classList.add('hidden');
-          profileSummary.textContent = '-';
-        }
-      } catch (e) {
-        // 실패 시 로그인 필요하다고 보고 버튼은 로그인으로
-        authBtn.textContent = 'Login';
-        authBtn.dataset.state = 'login';
-        btnMemberRec.disabled = true;
-        memberHint.textContent = '(로그인 필요)';
-        profileSection.classList.add('hidden');
-        profileSummary.textContent = '-';
-      }
-    }
-
-    // 로그인/로그아웃
-    authBtn.addEventListener('click', async () => {
-      const state = authBtn.dataset.state;
-      if (state === 'login') {
-        window.location.href = loginUrl;
-      } else {
-        const token = getCsrfTokenFromCookie();
-        await fetch('/logout', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'X-XSRF-TOKEN': token || '' }
-        });
-        window.location.href = '/';
-      }
-    });
-
-    // 회원 추천 (memberId 전송 안 함)
-    btnMemberRec.addEventListener('click', async () => {
-      btnMemberRec.disabled = true;
-      try {
-        const data = await postJson(authedRecommendUrl);
-        showResult(data);
-      } catch (e) {
-        showResult({ error: '회원 추천 요청 실패', detail: e });
-      } finally {
-        btnMemberRec.disabled = false;
-      }
-    });
-
-    // 비회원 추천
-    btnGuestRec.addEventListener('click', async () => {
-      btnGuestRec.disabled = true;
-      try {
-        const data = await postJson(guestRecommendUrl);
-        showResult(data);
-      } catch (e) {
-        showResult({ error: '비회원 추천 요청 실패', detail: e });
-      } finally {
-        btnGuestRec.disabled = false;
-      }
-    });
-
-    // 초기 상태 동기화 + 뒤로가기 복귀 시 갱신
-    window.addEventListener('pageshow', refreshAuthState);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAuthState(); });
-    refreshAuthState();
-</script>
+  </main>
 </body>
 </html>

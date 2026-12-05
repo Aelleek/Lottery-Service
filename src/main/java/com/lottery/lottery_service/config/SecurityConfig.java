@@ -104,6 +104,7 @@ public class SecurityConfig {
                     .requestMatchers(
                         "/",
                         "/index.html",
+                        "/*.html",
                         "/error",
                         "/favicon.ico",
                         "/css/**",

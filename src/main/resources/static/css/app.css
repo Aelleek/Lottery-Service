@@ -1,0 +1,77 @@
+/* 공통 화면 스타일(D-066). 인라인 스타일을 쓰지 않는다(CSP style-src 'self'). */
+:root {
+  --fg: #1d2330;
+  --muted: #5c6577;
+  --line: #e3e6ec;
+  --bg: #f6f7f9;
+  --card: #fff;
+  --accent: #2f5bd3;
+  --danger: #b3261e;
+  --ok: #1e7a3a;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+  line-height: 1.5;
+}
+header.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+header.top a.brand { font-weight: 700; color: var(--fg); text-decoration: none; }
+nav.menu { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+nav.menu a { color: var(--muted); text-decoration: none; }
+nav.menu a[aria-current="page"] { color: var(--accent); font-weight: 600; }
+main { max-width: 720px; margin: 0 auto; padding: 16px; }
+section.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+h1 { font-size: 1.3rem; margin: 0 0 12px; }
+h2 { font-size: 1.1rem; margin: 0 0 8px; }
+p.muted, span.muted { color: var(--muted); }
+button, .button {
+  display: inline-block;
+  padding: 8px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 1rem;
+  cursor: pointer;
+  text-decoration: none;
+}
+button.secondary, .button.secondary { background: #fff; color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+input, select { font-size: 1rem; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.balls { display: flex; gap: 6px; flex-wrap: wrap; }
+.ball {
+  display: inline-flex;
+  width: 2.1rem;
+  height: 2.1rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #eef2fb;
+  font-weight: 600;
+}
+.ball.bonus { background: #fff3d6; }
+ul.plain { list-style: none; padding: 0; margin: 0; }
+ul.plain > li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.notice { padding: 8px 12px; border-radius: 6px; background: #eef2fb; }
+.error { padding: 8px 12px; border-radius: 6px; background: #fdecea; color: var(--danger); }
+.hidden { display: none; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
