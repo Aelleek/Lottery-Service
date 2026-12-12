@@ -8,9 +8,16 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ENV_FILE="${ENV_FILE:-.env.personal}"
 COMPOSE=(docker compose --env-file "$ENV_FILE" -f docker-compose.personal.yml)
-# shellcheck disable=SC1090
-set -a; source "$ENV_FILE"; set +a
+# 비밀번호에 셸 특수문자가 있어도 깨지지 않게 env 파일을 셸로 읽지 않는다. DB 값은 컨테이너 안의 환경 변수를 쓴다.
+env_value() {
+  local v
+  v="$(sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1)"
+  v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+  printf '%s' "$v"
+}
+BACKUP_DIR="${BACKUP_DIR:-$(env_value BACKUP_DIR)}"
 : "${BACKUP_DIR:?BACKUP_DIR is required}"
+KEEP_DAYS="${KEEP_DAYS:-$(env_value KEEP_DAYS)}"
 KEEP_DAYS="${KEEP_DAYS:-7}"
 if ! [[ "$KEEP_DAYS" =~ ^[1-9][0-9]*$ ]]; then
   echo "KEEP_DAYS must be a positive integer" >&2
@@ -23,10 +30,12 @@ trap 'rm -rf "$work"' EXIT
 umask 077
 mkdir -p "$BACKUP_DIR"
 
-"${COMPOSE[@]}" exec -T -e MYSQL_PWD="$MYSQL_PASSWORD" mysql \
-  mysqldump --single-transaction --routines --triggers --no-tablespaces \
-  -u"$MYSQL_USER" "$MYSQL_DATABASE" > "$work/db.sql"
-"${COMPOSE[@]}" exec -T app sh -c 'cd /data/journal && tar -cf - .' > "$work/journal.tar"
+"${COMPOSE[@]}" exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump \
+  --single-transaction --routines --triggers --no-tablespaces \
+  -u"$MYSQL_USER" "$MYSQL_DATABASE"' > "$work/db.sql"
+# 앱이 내려가 있어도 백업되게 삭제 기록 볼륨은 일회용 컨테이너로 읽는다.
+"${COMPOSE[@]}" run --rm --no-deps -T --entrypoint sh app -c 'cd /data/journal && tar -cf - .' \
+  > "$work/journal.tar"
 
 tar -C "$work" -czf "$BACKUP_DIR/lottery-$stamp.tar.gz.part" db.sql journal.tar
 mv "$BACKUP_DIR/lottery-$stamp.tar.gz.part" "$BACKUP_DIR/lottery-$stamp.tar.gz"
