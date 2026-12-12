@@ -4,6 +4,7 @@ import static com.lottery.lottery_service.common.db.DbValues.bytes;
 import static com.lottery.lottery_service.common.db.DbValues.instant;
 import static com.lottery.lottery_service.common.db.DbValues.utc;
 
+import com.lottery.lottery_service.common.db.RetryingTransactionTemplate;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.common.error.ErrorDetails;
@@ -48,7 +49,7 @@ public class PensionResultPublisher {
       Clock clock,
       ReleaseMode mode) {
     this.jdbc = jdbc;
-    this.tx = new TransactionTemplate(transactionManager);
+    this.tx = new RetryingTransactionTemplate(transactionManager);
     this.jobs = jobs;
     this.clock = clock;
     this.personal = mode.personal();

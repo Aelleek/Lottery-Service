@@ -14,7 +14,7 @@ import org.springframework.core.io.FileSystemResource;
 class ProductionConfigTest {
 
   @Test
-  @DisplayName("기본 설정은 Flyway를 켜고, 세션 쿠키는 __Host 이름에 Secure·HttpOnly·SameSite=Lax다")
+  @DisplayName("기본 설정은 Flyway를 켜고, 세션 쿠키는 __Host 이름에 Secure·HttpOnly·SameSite=Lax이며, 주기 작업은 한 스레드다")
   void defaultsAreSecure() throws IOException {
     PropertySource<?> main = load("src/main/resources/application.yml");
 
@@ -27,6 +27,7 @@ class ProductionConfigTest {
     assertThat(main.getProperty("server.servlet.session.timeout")).isEqualTo("14d");
     assertThat(main.getProperty("spring.session.timeout")).isEqualTo("14d");
     assertThat(main.getProperty("spring.h2.console.enabled")).isNull();
+    assertThat(main.getProperty("spring.task.scheduling.pool.size")).isEqualTo(1);
     for (String provider : List.of("google", "kakao", "naver")) {
       assertThat(
               main.getProperty(

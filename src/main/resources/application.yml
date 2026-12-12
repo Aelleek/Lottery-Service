@@ -19,6 +19,12 @@ spring:
       connection-init-sql: "SET time_zone = '+00:00'"
       transaction-isolation: TRANSACTION_READ_COMMITTED
 
+  # 주기 작업은 한 스레드에서 차례로 돈다. 회수·봉인·발송이 서로 겹치지 않는다는 전제를 여기서 고정한다.
+  task:
+    scheduling:
+      pool:
+        size: 1
+
   security:
     oauth2:
       client:

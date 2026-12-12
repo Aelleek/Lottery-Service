@@ -2,6 +2,7 @@ package com.lottery.lottery_service.result.publish;
 
 import static com.lottery.lottery_service.common.db.DbValues.bytes;
 
+import com.lottery.lottery_service.common.db.RetryingTransactionTemplate;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.common.error.ErrorDetails;
@@ -65,7 +66,7 @@ public class ResultPublisher {
       Clock clock,
       ReleaseMode mode) {
     this.jdbc = jdbc;
-    this.tx = new TransactionTemplate(transactionManager);
+    this.tx = new RetryingTransactionTemplate(transactionManager);
     this.jobs = jobs;
     this.prizes = prizes;
     this.clock = clock;
