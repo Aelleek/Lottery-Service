@@ -168,6 +168,65 @@ class PersonalModeWebMySqlTest extends MySqlContainerSupport {
         .andExpect(jsonPath("$.kind").value("NONE"));
   }
 
+  @Test
+  @DisplayName(
+      "personal 재인증: 목록의 계정이면 재인증 시각을 남기고, 목록 밖 계정이 돌아오면 거절 화면을 보이며 세션은 원래 회원 그대로 재인증 시각이 없다")
+  void reauthenticationWithAllowlist() throws Exception {
+    PROVIDER_USER.set(ALLOWED);
+    Cookie session =
+        sessionCookie(callback(mvc.perform(get("/oauth2/authorization/google")).andReturn()));
+    mvc.perform(get("/api/v1/session").cookie(session))
+        .andExpect(jsonPath("$.kind").value("MEMBER"));
+
+    PROVIDER_USER.set(STRANGER);
+    MvcResult denied = reauth(session);
+    assertThat(denied.getResponse().getStatus()).isEqualTo(403);
+    assertThat(denied.getResponse().getContentAsString(StandardCharsets.UTF_8))
+        .contains("허용되지 않은 계정입니다");
+    assertThat(accounts(STRANGER)).isZero();
+    assertThat(reauthenticated(session)).isFalse();
+    mvc.perform(get("/api/v1/session").cookie(session))
+        .andExpect(jsonPath("$.kind").value("MEMBER"));
+
+    PROVIDER_USER.set(ALLOWED);
+    MvcResult same = reauth(session);
+    assertThat(same.getResponse().getStatus()).isEqualTo(302);
+    assertThat(same.getResponse().getHeader("Location")).doesNotContain("failed");
+    assertThat(reauthenticated(sessionCookie(same))).isTrue();
+
+    jdbc.update("DELETE FROM SPRING_SESSION");
+    jdbc.update("DELETE FROM oauth_account");
+    jdbc.update("DELETE FROM actor_subject WHERE kind = 'MEMBER'");
+    jdbc.update("DELETE FROM member");
+  }
+
+  private MvcResult reauth(Cookie session) throws Exception {
+    MvcResult start =
+        mvc.perform(get("/oauth2/authorization/google").param("reauth", "true").cookie(session))
+            .andReturn();
+    String location = start.getResponse().getHeader("Location");
+    assertThat(query(location, "prompt")).isEqualTo("login");
+    return mvc.perform(
+            get("/login/oauth2/code/google")
+                .param("code", "fake-code")
+                .param("state", query(location, "state"))
+                .cookie(session))
+        .andReturn();
+  }
+
+  private boolean reauthenticated(Cookie cookie) {
+    String id =
+        new String(java.util.Base64.getDecoder().decode(cookie.getValue()), StandardCharsets.UTF_8);
+    return jdbc.queryForObject(
+            "SELECT COUNT(*) FROM SPRING_SESSION_ATTRIBUTES a JOIN SPRING_SESSION s"
+                + " ON s.PRIMARY_ID = a.SESSION_PRIMARY_ID WHERE s.SESSION_ID = ?"
+                + " AND a.ATTRIBUTE_NAME = ?",
+            Long.class,
+            id,
+            Reauthentication.COMPLETED_AT)
+        > 0;
+  }
+
   private MvcResult callback(MvcResult start) throws Exception {
     return mvc.perform(
             get("/login/oauth2/code/google")
