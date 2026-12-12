@@ -30,9 +30,15 @@ trap 'rm -rf "$work"' EXIT
 umask 077
 mkdir -p "$BACKUP_DIR"
 
+# 로그인 세션 행은 덤프에 넣지 않는다(백업 파일로 세션 쿠키를 만들 수 없게). 복원은 세션을 모두 지우므로 쓰이지 않는다. 테이블 구조는 남긴다.
 "${COMPOSE[@]}" exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump \
   --single-transaction --routines --triggers --no-tablespaces \
+  --ignore-table="$MYSQL_DATABASE.SPRING_SESSION_ATTRIBUTES" \
+  --ignore-table="$MYSQL_DATABASE.SPRING_SESSION" \
   -u"$MYSQL_USER" "$MYSQL_DATABASE"' > "$work/db.sql"
+"${COMPOSE[@]}" exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump \
+  --no-data --no-tablespaces -u"$MYSQL_USER" "$MYSQL_DATABASE" \
+  SPRING_SESSION SPRING_SESSION_ATTRIBUTES' >> "$work/db.sql"
 # 앱이 내려가 있어도 백업되게 삭제 기록 볼륨은 일회용 컨테이너로 읽는다.
 "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint sh app -c 'cd /data/journal && tar -cf - .' \
   > "$work/journal.tar"
