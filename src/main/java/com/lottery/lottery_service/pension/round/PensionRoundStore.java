@@ -3,6 +3,7 @@ package com.lottery.lottery_service.pension.round;
 import static com.lottery.lottery_service.common.db.DbValues.instant;
 import static com.lottery.lottery_service.common.db.DbValues.utc;
 
+import com.lottery.lottery_service.common.db.RetryingTransactionTemplate;
 import com.lottery.lottery_service.common.job.JobStore;
 import com.lottery.lottery_service.common.time.SeoulTime;
 import com.lottery.lottery_service.pension.source.PensionDraw;
@@ -59,7 +60,7 @@ public class PensionRoundStore {
       JobStore jobs,
       Clock clock) {
     this.jdbc = jdbc;
-    this.tx = new TransactionTemplate(transactionManager);
+    this.tx = new RetryingTransactionTemplate(transactionManager);
     this.jobs = jobs;
     this.clock = clock;
   }
