@@ -59,6 +59,8 @@ class RateLimitFilterTest {
     assertThat(send("GET", "/api/v1/lotto/context", "10.0.0.1", 121)).isEqualTo(120);
     assertThat(send("GET", "/api/v1/lotto/rounds/1200/result", "10.0.0.3", 121)).isEqualTo(120);
     assertThat(send("GET", "/oauth2/authorization/kakao", "10.0.0.4", 21)).isEqualTo(20);
+    assertThat(send("HEAD", "/api/v1/lotto/context", "10.0.0.9", 121)).isEqualTo(120);
+    assertThat(send("HEAD", "/api/v1/lotto/rounds/1200/result", "10.0.0.10", 121)).isEqualTo(120);
   }
 
   @Test

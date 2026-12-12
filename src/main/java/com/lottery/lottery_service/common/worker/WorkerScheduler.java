@@ -298,28 +298,55 @@ public class WorkerScheduler {
    */
   @Scheduled(cron = "0 0 4 * * *", zone = "Asia/Seoul")
   public void dailyHousekeeping() {
-    tx.executeWithoutResult(
-        status -> {
-          housekeeping.deleteFinishedJobs();
-          housekeeping.deleteExpiredGuestCredentials();
+    step(
+        "finished-jobs",
+        () ->
+            tx.executeWithoutResult(
+                status -> {
+                  housekeeping.deleteFinishedJobs();
+                  housekeeping.deleteExpiredGuestCredentials();
+                }));
+    step(
+        "command-operations",
+        () -> drain("command-operations", 10_000, housekeeping::deleteExpiredCommandOperations));
+    step(
+        "audit-events",
+        () -> drain("audit-events", 10_000, housekeeping::deleteExpiredAuditEvents));
+    step(
+        "rate-buckets",
+        () -> drain("rate-buckets", 10_000, housekeeping::deleteExpiredRateBuckets));
+    step("message-copies", () -> drain("message-copies", 10_000, housekeeping::clearMessageCopies));
+    step(
+        "challenge-targets",
+        () -> drain("challenge-targets", 10_000, housekeeping::clearChallengeTargets));
+    step(
+        "usage-events",
+        () -> drain("usage-events", 10_000, housekeeping::deleteAggregatedUsageEvents));
+    int[] counts = new int[3];
+    step("notification-plans", () -> counts[0] = maintenance.closeNotificationPlans());
+    step("records", () -> counts[1] = maintenance.cleanupRecords(RECORD_CLEANUP_BATCH));
+    step("guest-subjects", this::drainGuestSubjects);
+    step(
+        "delayed-cleanup",
+        () -> {
+          Integer delayed = tx.execute(status -> maintenance.alertDelayedCleanup());
+          counts[2] = delayed == null ? 0 : delayed;
         });
-    drain("command-operations", 10_000, housekeeping::deleteExpiredCommandOperations);
-    drain("audit-events", 10_000, housekeeping::deleteExpiredAuditEvents);
-    drain("rate-buckets", 10_000, housekeeping::deleteExpiredRateBuckets);
-    drain("message-copies", 10_000, housekeeping::clearMessageCopies);
-    drain("challenge-targets", 10_000, housekeeping::clearChallengeTargets);
-    drain("usage-events", 10_000, housekeeping::deleteAggregatedUsageEvents);
-    int closed = maintenance.closeNotificationPlans();
-    int deleted = maintenance.cleanupRecords(RECORD_CLEANUP_BATCH);
-    drainGuestSubjects();
-    Integer delayed = tx.execute(status -> maintenance.alertDelayedCleanup());
-    tx.executeWithoutResult(status -> budget.reconcile());
-    tx.executeWithoutResult(status -> expiry.check());
+    step("budget", () -> tx.executeWithoutResult(status -> budget.reconcile()));
+    step("expiry", () -> tx.executeWithoutResult(status -> expiry.check()));
     log.info(
         "daily cleanup closedPlans={} deletedRecords={} delayedAlerts={}",
-        closed,
-        deleted,
-        delayed);
+        counts[0],
+        counts[1],
+        counts[2]);
+  }
+
+  private void step(String name, Runnable work) {
+    try {
+      work.run();
+    } catch (RuntimeException ex) {
+      log.error("daily cleanup step failed kind={} cause={}", name, ex.getClass().getName());
+    }
   }
 
   private void drainGuestSubjects() {
