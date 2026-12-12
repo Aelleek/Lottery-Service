@@ -41,6 +41,20 @@ class PensionSchedulerTest {
   }
 
   @Test
+  @DisplayName("앱이 뜬 직후에도 회차 계획을 한 번 돌리고, 실패해도 시작을 막지 않는다")
+  void catchesUpOnStart() {
+    NextRound next = new NextRound(345, Instant.parse("2026-12-10T08:00:00Z"));
+    when(source.fetchIntro()).thenReturn(Optional.of(next));
+    scheduler.catchUpOnStart();
+    verify(rounds).planNext(next);
+
+    PensionRoundStore failingStore = mock(PensionRoundStore.class);
+    when(failingStore.planNext(any())).thenThrow(new IllegalStateException("db down"));
+    new PensionScheduler(source, failingStore, collector).catchUpOnStart();
+    verify(failingStore).planNext(next);
+  }
+
+  @Test
   @DisplayName("전체 비교와 수집 계획은 각각 compareAll과 planNear만 부른다")
   void compareAndPlanCollection() {
     scheduler.compareResults();

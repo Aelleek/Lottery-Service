@@ -99,6 +99,16 @@ class PensionRoundStoreMySqlTest extends MySqlContainerSupport {
     assertThat(alerts()).isEqualTo(3);
   }
 
+  @Test
+  @DisplayName("소개 응답의 마감이 직전 마감일 22:00보다 늦지 않으면 만들지 않고 운영자에게 알린다")
+  void alertsWhenCloseIsNotAfterOpen() {
+    assertThat(store.planNext(new NextRound(345, Instant.parse("2026-12-03T12:00:00Z"))))
+        .isEqualTo(PensionRoundStore.PlanOutcome.INVALID);
+    assertThat(jdbc.queryForObject("SELECT MAX(round_no) FROM pension_round", Integer.class))
+        .isEqualTo(344);
+    assertThat(alerts()).isEqualTo(1);
+  }
+
   private List<Instant> times(int round) {
     return jdbc
         .queryForList(

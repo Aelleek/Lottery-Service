@@ -96,6 +96,14 @@ public class PensionRoundStore {
           }
           LocalDate closeDate = SeoulTime.dateOf(next.salesCloseAt());
           Instant open = at(SeoulTime.dateOf(previousClose), REOPEN_TIME);
+          if (!open.isBefore(next.salesCloseAt())) {
+            jobs.enqueue(
+                JobStore.OPERATOR_ALERT,
+                "pension-round-invalid:" + next.round(),
+                "{\"kind\":\"PENSION_ROUND_IRREGULAR\",\"roundNo\":" + next.round() + "}",
+                clock.instant());
+            return PlanOutcome.INVALID;
+          }
           if (insert(next.round(), open, next.salesCloseAt(), at(closeDate, DRAW_TIME)) == 0) {
             // 빈 테이블은 잠글 행이 없어 동시에 만든 쪽이 먼저 넣었을 수 있다.
             return PlanOutcome.EXISTS;
@@ -215,6 +223,8 @@ public class PensionRoundStore {
     /** 이미 있다. */
     EXISTS,
     /** 마지막 회차 + 1이 아니어서 만들지 않고 운영자에게 알렸다(하루 1건). */
-    GAP
+    GAP,
+    /** 마감이 판매 개시보다 늦지 않아 만들지 않고 운영자에게 알렸다. */
+    INVALID
   }
 }

@@ -68,4 +68,12 @@ class CsrfTokensTest {
     assertThat(tokens.verify(parts[0] + "." + parts[1] + ".AAAA", guest)).isFalse();
     assertThat(tokens.verify(token + "x".repeat(200), guest)).isFalse();
   }
+
+  @Test
+  @DisplayName("발급 시각이 시각 범위를 넘어도 예외 없이 받지 않는다")
+  void rejectsOutOfRangeIssuedAt() {
+    assertThat(tokens.verify("v1." + Long.MAX_VALUE + ".AAAA", guest)).isFalse();
+    assertThat(tokens.verify("v1.99999999999999999.AAAA", guest)).isFalse();
+    assertThat(tokens.verify("v1." + Long.MIN_VALUE + ".AAAA", guest)).isFalse();
+  }
 }
