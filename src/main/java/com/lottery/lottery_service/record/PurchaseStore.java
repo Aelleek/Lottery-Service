@@ -212,7 +212,9 @@ public class PurchaseStore {
   private boolean published(int roundNo) {
     Long id =
         jdbc.queryForObject(
-            "SELECT published_result_id FROM lotto_round WHERE round_no = ?", Long.class, roundNo);
+            "SELECT published_result_id FROM lotto_round WHERE round_no = ? FOR SHARE",
+            Long.class,
+            roundNo);
     return id != null;
   }
 
