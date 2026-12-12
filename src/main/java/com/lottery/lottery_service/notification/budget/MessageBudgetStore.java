@@ -133,19 +133,22 @@ public class MessageBudgetStore {
         .findFirst();
   }
 
-  /** 그 달 카운터와 메시지 비용 합계를 함께 읽는다. 그 달 행이 없으면 카운터는 0으로 본다. */
+  /**
+   * 그 달 카운터와 메시지 비용 합계를 함께 읽는다. 그 달 행이 없으면 카운터는 0으로 본다. 카운터 행을 먼저 잠가, 두 값을 읽는 사이에 예약·확정이 끼어 거짓 불일치가
+   * 나지 않게 한다. 호출한 쪽 트랜잭션 안에서 불러야 한다.
+   */
   public BudgetComparison compare(LocalDate month) {
+    List<Map<String, Object>> counter =
+        jdbc.queryForList(
+            "SELECT reserved_units, spent_units FROM message_budget WHERE provider = ?"
+                + " AND business_month = ? FOR UPDATE",
+            PROVIDER,
+            month);
     Map<String, Object> sums =
         jdbc.queryForMap(
             "SELECT COALESCE(SUM(CASE WHEN cost_state = 'RESERVED' THEN cost_units END), 0) AS r,"
                 + " COALESCE(SUM(CASE WHEN cost_state = 'SPENT' THEN cost_units END), 0) AS s"
                 + " FROM delivery_message WHERE budget_month = ?",
-            month);
-    List<Map<String, Object>> counter =
-        jdbc.queryForList(
-            "SELECT reserved_units, spent_units FROM message_budget WHERE provider = ?"
-                + " AND business_month = ?",
-            PROVIDER,
             month);
     long counterReserved =
         counter.isEmpty() ? 0 : ((Number) counter.get(0).get("reserved_units")).longValue();
