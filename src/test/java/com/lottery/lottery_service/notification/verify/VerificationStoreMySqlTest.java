@@ -357,6 +357,39 @@ class VerificationStoreMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("탈퇴를 접수한 회원은 코드가 맞아도 FORBIDDEN이고 번호가 저장되지 않는다(탈퇴 삭제와 겹치지 않게)")
+  void withdrawingMemberCannotVerify() {
+    DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
+    MemberLogin login = new AccountStore(jdbc, tm, clock).login(OAuthProvider.KAKAO, "w");
+    CommandTokenCodec codec = new CommandTokenCodec(TestSecrets.keys(), clock);
+    VerifyCommandService commands =
+        new VerifyCommandService(
+            codec, new CommandOperationStore(jdbc, tm, clock), store, jdbc, tm);
+    String token = codec.issue(login.subjectPublicId(), VerifyCommandService.OPERATION, null, null);
+    IssuedChallenge c = issue(login.memberId());
+    jdbc.update("UPDATE member SET state = 'WITHDRAWING' WHERE id = ?", login.memberId());
+
+    assertThatThrownBy(
+            () ->
+                commands.verify(
+                    login.memberId(),
+                    login.subjectId(),
+                    login.subjectPublicId(),
+                    token,
+                    UUID.randomUUID(),
+                    c.publicId(),
+                    c.code()))
+        .isInstanceOfSatisfying(
+            BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(ErrorCode.FORBIDDEN));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM member_contact WHERE member_id = ?",
+                Long.class,
+                login.memberId()))
+        .isZero();
+  }
+
+  @Test
   @DisplayName("다른 회원의 요청 ID나 없는 ID는 NOT_FOUND(404)이고, 원래 회원의 요청은 그대로 남는다")
   void otherMemberCannotVerify() {
     IssuedChallenge c = issue(member);
