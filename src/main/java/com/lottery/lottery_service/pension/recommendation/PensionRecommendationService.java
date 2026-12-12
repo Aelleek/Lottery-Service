@@ -1,6 +1,7 @@
 package com.lottery.lottery_service.pension.recommendation;
 
 import static com.lottery.lottery_service.common.db.DbValues.bytes;
+import static com.lottery.lottery_service.common.db.DbValues.utc;
 import static com.lottery.lottery_service.common.db.DbValues.uuid;
 
 import com.lottery.lottery_service.common.command.CommandInProgressException;
@@ -12,6 +13,7 @@ import com.lottery.lottery_service.common.command.CommandTokenCodec;
 import com.lottery.lottery_service.common.db.RetryingTransactionTemplate;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
+import com.lottery.lottery_service.common.error.ErrorDetails;
 import com.lottery.lottery_service.pension.domain.PensionNumber;
 import com.lottery.lottery_service.pension.record.PensionRecordStore;
 import com.lottery.lottery_service.pension.round.PensionRoundStore;
@@ -19,6 +21,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -45,6 +51,9 @@ public class PensionRecommendationService implements CommandResultLoader {
 
   /** 완료 코드. */
   public static final String RECOMMENDED = "PENSION_RECOMMENDED";
+
+  /** 추천 생성이 끝난 뒤 다음 생성까지의 최소 간격(로또 추천과 같다). */
+  static final Duration MIN_INTERVAL = Duration.ofSeconds(1);
 
   private static final Set<ErrorCode> FINAL_FAILURES =
       EnumSet.of(ErrorCode.FORBIDDEN, ErrorCode.VALIDATION_FAILED, ErrorCode.ROUND_CHANGED);
@@ -132,6 +141,7 @@ public class PensionRecommendationService implements CommandResultLoader {
               status -> {
                 records.lockMember(subjectId);
                 requireSelling(roundNo);
+                requireInterval(subjectId);
                 Set<PensionNumber> taken = records.taken(subjectId, roundNo);
                 List<PensionNumber> tickets = generator.generate(mode, taken);
                 List<UUID> ids = records.saveRecommended(subjectId, roundNo, tickets);
@@ -140,6 +150,10 @@ public class PensionRecommendationService implements CommandResultLoader {
                   result.add(new Ticket(ids.get(i), tickets.get(i)));
                 }
                 Data done = new Data(roundNo, mode.name(), result);
+                jdbc.update(
+                    "UPDATE actor_subject SET next_generation_at = ? WHERE id = ?",
+                    utc(clock.instant().plus(MIN_INTERVAL)),
+                    subjectId);
                 operations.succeedWithSummary(
                     started, RECOMMENDED, write(new Summary(roundNo, mode.name(), ids)));
                 return done;
@@ -168,6 +182,31 @@ public class PensionRecommendationService implements CommandResultLoader {
   public Data load(
       long subjectId, UUID operationPublicId, UUID resourcePublicId, String completionCode) {
     return replay(subjectId, operationPublicId);
+  }
+
+  /**
+   * 주체 행을 잠근 뒤 다른 추천 생성 중이거나 직전 생성에서 최소 간격이 지나지 않았는지 본다(03 6.5절 "추천 생성"). 로또 추천과 같은 주체 컬럼을 쓴다.
+   *
+   * @throws BusinessException 생성 중이거나 간격 전이면 {@code GENERATION_BUSY}(다시 시도할 시각 포함)
+   */
+  private void requireInterval(long subjectId) {
+    Map<String, Object> row =
+        jdbc.queryForMap(
+            "SELECT generation_lease_until, next_generation_at FROM actor_subject WHERE id = ?",
+            subjectId);
+    Instant now = clock.instant();
+    Instant retryAt = null;
+    for (String column : List.of("generation_lease_until", "next_generation_at")) {
+      LocalDateTime value = (LocalDateTime) row.get(column);
+      Instant at = value == null ? null : value.toInstant(ZoneOffset.UTC);
+      if (at != null && at.isAfter(now) && (retryAt == null || at.isAfter(retryAt))) {
+        retryAt = at;
+      }
+    }
+    if (retryAt != null) {
+      throw new BusinessException(
+          ErrorCode.GENERATION_BUSY, "잠시 뒤 다시 시도해 주세요.", ErrorDetails.retryAt(retryAt));
+    }
   }
 
   /** 주체 행을 잠근 뒤 판매 회차인지 본다. 마감이 지났으면 저장하지 않는다. */

@@ -1,12 +1,15 @@
 package com.lottery.lottery_service.pension.recommendation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.lottery.lottery_service.account.AccountStore;
 import com.lottery.lottery_service.account.MemberLogin;
 import com.lottery.lottery_service.auth.OAuthProvider;
 import com.lottery.lottery_service.common.command.CommandOperationStore;
 import com.lottery.lottery_service.common.command.CommandTokenCodec;
+import com.lottery.lottery_service.common.error.BusinessException;
+import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.common.job.JobProperties;
 import com.lottery.lottery_service.common.job.JobStore;
 import com.lottery.lottery_service.pension.domain.PensionNumber;
@@ -108,7 +111,7 @@ class PensionRecommendationServiceMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("같은 회원의 동시 추천은 차례로 처리돼, 두 번째는 첫 번째가 저장한 번호를 피한다")
+  @DisplayName("같은 회원의 동시 추천은 차례로 처리돼, 성공한 추천끼리 번호가 겹치지 않고 나머지는 간격 제한(429)으로 거절된다")
   void serializesSameMember() throws Exception {
     int[] script = {0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 0, 11, 1, 12, 2, 13, 3, 14, 4, 15};
     CountDownLatch start = new CountDownLatch(1);
@@ -135,15 +138,67 @@ class PensionRecommendationServiceMySqlTest extends MySqlContainerSupport {
       }
       start.countDown();
       Set<PensionNumber> all = new HashSet<>();
+      int succeeded = 0;
       for (Future<PensionRecommendationService.Recommended> f : futures) {
-        f.get(60, TimeUnit.SECONDS).data().tickets().forEach(t -> all.add(t.ticket()));
+        try {
+          f.get(60, TimeUnit.SECONDS).data().tickets().forEach(t -> all.add(t.ticket()));
+          succeeded++;
+        } catch (java.util.concurrent.ExecutionException e) {
+          assertThat(e.getCause())
+              .isInstanceOfSatisfying(
+                  BusinessException.class,
+                  b -> assertThat(b.getCode()).isEqualTo(ErrorCode.GENERATION_BUSY));
+        }
       }
-      assertThat(all).hasSize(10);
+      assertThat(succeeded).isEqualTo(1);
+      assertThat(all).hasSize(5);
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pension_record", Long.class))
-          .isEqualTo(10);
+          .isEqualTo(5);
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  @Test
+  @DisplayName("추천이 끝난 뒤 1초 안의 새 추천은 다시 시도할 시각과 함께 GENERATION_BUSY로 거절하고, 1초가 지나면 받는다")
+  void enforcesMinimumInterval() {
+    PensionRecommendationService service =
+        service(scripted(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 0, 11, 1, 12, 2, 13, 3, 14, 4, 15));
+    service.recommend(
+        owner.subjectId(),
+        owner.subjectPublicId(),
+        codec.issue(owner.subjectPublicId(), PensionRecommendationService.OPERATION, null, null),
+        UUID.randomUUID(),
+        345,
+        PensionTicketGenerator.Mode.SEPARATE);
+
+    String token =
+        codec.issue(owner.subjectPublicId(), PensionRecommendationService.OPERATION, null, null);
+    UUID key = UUID.randomUUID();
+    assertThatThrownBy(
+            () ->
+                service.recommend(
+                    owner.subjectId(),
+                    owner.subjectPublicId(),
+                    token,
+                    key,
+                    345,
+                    PensionTicketGenerator.Mode.SEPARATE))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getCode()).isEqualTo(ErrorCode.GENERATION_BUSY));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pension_record", Long.class)).isEqualTo(5);
+
+    clock.set(clock.instant().plus(PensionRecommendationService.MIN_INTERVAL));
+    service.recommend(
+        owner.subjectId(),
+        owner.subjectPublicId(),
+        codec.issue(owner.subjectPublicId(), PensionRecommendationService.OPERATION, null, null),
+        UUID.randomUUID(),
+        345,
+        PensionTicketGenerator.Mode.SEPARATE);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pension_record", Long.class))
+        .isEqualTo(10);
   }
 
   private PensionRecommendationService service(RandomGenerator random) {
