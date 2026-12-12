@@ -204,7 +204,8 @@ public class ResultPublisher {
             jdbc.update("UPDATE draw_result SET state = 'SUPERSEDED' WHERE id = ?", previous);
           }
           jdbc.update(
-              "UPDATE draw_result SET state = 'VERIFIED', published_at = NOW(6) WHERE id = ?",
+              "UPDATE draw_result SET state = 'VERIFIED', published_at = ? WHERE id = ?",
+              now(),
               resultId);
           publish(roundNo, resultId, previous);
           jdbc.update(
@@ -253,9 +254,7 @@ public class ResultPublisher {
     jdbc.update(
         "INSERT INTO draw_result (public_id, round_no, revision, numbers_key, bonus_number,"
             + " semantic_hash, source_hash, state, source, registered_by_member_id, fetched_at,"
-            + " published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(6), "
-            + ("VERIFIED".equals(state) ? "NOW(6)" : "NULL")
-            + ")",
+            + " published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         bytes(publicId),
         roundNo,
         revision,
@@ -265,7 +264,9 @@ public class ResultPublisher {
         semantic.sourceHash(),
         state,
         source,
-        adminMemberId);
+        adminMemberId,
+        now(),
+        "VERIFIED".equals(state) ? now() : null);
     return jdbc.queryForObject(
         "SELECT id FROM draw_result WHERE public_id = ?", Long.class, bytes(publicId));
   }
