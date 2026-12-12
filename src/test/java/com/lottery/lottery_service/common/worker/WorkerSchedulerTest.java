@@ -179,6 +179,23 @@ class WorkerSchedulerTest {
   }
 
   @Test
+  @DisplayName("매일 정리의 한 단계가 실패해도 나머지 단계는 돈다")
+  void housekeepingContinuesAfterFailedStep() {
+    when(housekeeping.deleteExpiredAuditEvents(10_000))
+        .thenThrow(new IllegalStateException("boom"));
+    when(maintenance.closeNotificationPlans()).thenThrow(new IllegalStateException("boom"));
+
+    scheduler().dailyHousekeeping();
+
+    verify(housekeeping).deleteExpiredRateBuckets(10_000);
+    verify(maintenance).cleanupRecords(WorkerScheduler.RECORD_CLEANUP_BATCH);
+    verify(housekeeping).deleteEmptyGuestSubjects(0L, 1_000);
+    verify(maintenance).alertDelayedCleanup();
+    verify(budget).reconcile();
+    verify(expiry).check();
+  }
+
+  @Test
   @DisplayName("추첨이 하루 안팎인 회차만 슬롯과 수집을 계획한다")
   void plansNearRounds() {
     RoundSchedule near =

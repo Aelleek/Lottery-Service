@@ -87,7 +87,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
     if ("POST".equalsIgnoreCase(method) && "/api/v1/lotto/check".equals(path)) {
       return checks;
     }
-    if ("GET".equalsIgnoreCase(method)
+    if (("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method))
         && ("/api/v1/lotto/context".equals(path) || ROUND_RESULT.matcher(path).matches())) {
       return lookups;
     }
