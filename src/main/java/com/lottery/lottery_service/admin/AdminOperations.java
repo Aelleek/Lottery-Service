@@ -95,12 +95,7 @@ public class AdminOperations {
         reason,
         "{\"publicationVersion\":" + expectedVersion + "}",
         () -> {
-          Instant now = clock.instant();
-          if (reauthenticatedAt == null
-              || reauthenticatedAt.isAfter(now)
-              || now.isAfter(reauthenticatedAt.plus(REAUTH_WINDOW))) {
-            throw new BusinessException(ErrorCode.REAUTH_REQUIRED, "다시 인증해 주세요.");
-          }
+          requireRecentReauthentication(reauthenticatedAt, clock.instant());
           id[0] = publisher.registerManual(roundNo, winning, actor, expectedVersion);
           return "{\"resultId\":" + id[0] + "}";
         });
@@ -224,5 +219,18 @@ public class AdminOperations {
         pending.beforeJson(),
         afterJson,
         outcome);
+  }
+
+  /**
+   * 관리 명령 직전 재인증이 {@link #REAUTH_WINDOW} 안인지 본다(C-31).
+   *
+   * @throws BusinessException 재인증 기록이 없거나 지났으면 {@code REAUTH_REQUIRED}
+   */
+  public static void requireRecentReauthentication(Instant reauthenticatedAt, Instant now) {
+    if (reauthenticatedAt == null
+        || reauthenticatedAt.isAfter(now)
+        || now.isAfter(reauthenticatedAt.plus(REAUTH_WINDOW))) {
+      throw new BusinessException(ErrorCode.REAUTH_REQUIRED, "다시 인증해 주세요.");
+    }
   }
 }

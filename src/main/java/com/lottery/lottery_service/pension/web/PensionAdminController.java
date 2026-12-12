@@ -187,12 +187,7 @@ public class PensionAdminController {
               reason,
               "{\"publicationVersion\":" + expected + "}",
               () -> {
-                Instant now = clock.instant();
-                if (reauthenticatedAt == null
-                    || reauthenticatedAt.isAfter(now)
-                    || now.isAfter(reauthenticatedAt.plus(AdminOperations.REAUTH_WINDOW))) {
-                  throw new BusinessException(ErrorCode.REAUTH_REQUIRED, "다시 인증해 주세요.");
-                }
+                AdminOperations.requireRecentReauthentication(reauthenticatedAt, clock.instant());
                 long id = publisher.registerManual(round, winning, member.memberId(), expected);
                 return "{\"resultId\":" + id + "}";
               });
