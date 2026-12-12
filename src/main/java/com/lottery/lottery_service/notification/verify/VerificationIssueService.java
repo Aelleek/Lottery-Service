@@ -231,6 +231,12 @@ public class VerificationIssueService {
   }
 
   private long lockedContactVersion(long memberId) {
+    List<String> states =
+        jdbc.queryForList(
+            "SELECT state FROM member WHERE id = ? FOR SHARE", String.class, memberId);
+    if (states.isEmpty() || !"ACTIVE".equals(states.get(0))) {
+      throw new BusinessException(ErrorCode.FORBIDDEN, "허용되지 않은 요청입니다.");
+    }
     List<Long> versions =
         jdbc.queryForList(
             "SELECT version FROM member_contact WHERE member_id = ? FOR UPDATE",
