@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
@@ -75,12 +76,18 @@ public class HistoryImportStore {
     TreeSet<Integer> rounds = new TreeSet<>();
     sources.forEach(r -> rounds.add(((Number) r.get("round_no")).intValue()));
     if (!rounds.isEmpty()) {
-      jdbc.queryForList(
-          "SELECT round_no FROM lotto_round WHERE round_no IN ("
+      Map<Integer, Object> published = new HashMap<>();
+      jdbc.query(
+          "SELECT round_no, published_result_id FROM lotto_round WHERE round_no IN ("
               + String.join(",", Collections.nCopies(rounds.size(), "?"))
               + ") ORDER BY round_no FOR SHARE",
-          Integer.class,
+          rs -> {
+            published.put(rs.getInt("round_no"), rs.getObject("published_result_id"));
+          },
           rounds.toArray());
+      sources.forEach(
+          r ->
+              r.put("published_result_id", published.get(((Number) r.get("round_no")).intValue())));
     }
     Instant now = dbNow();
     TreeSet<Integer> afterClose = new TreeSet<>();

@@ -312,6 +312,60 @@ class PurchaseStoreMySqlTest extends MySqlContainerSupport {
         .isEqualTo(1);
   }
 
+  @Test
+  @DisplayName("구매 취소가 커밋 전의 결과 게시와 겹치면 게시가 끝나기를 기다렸다가 판정 job을 등록한다")
+  void cancelWaitsForConcurrentPublication() throws Exception {
+    jdbc.update(
+        "INSERT INTO lotto_record (public_id, owner_subject_id, round_no, numbers_key,"
+            + " recommended_at) VALUES (UUID_TO_BIN(UUID()), ?, ?, ?, NOW(6))",
+        member,
+        ROUND,
+        A.key());
+    UUID recommended = register(List.of(A)).items().get(0).recordPublicId();
+    jdbc.update(
+        "INSERT INTO draw_result (public_id, round_no, revision, numbers_key, bonus_number,"
+            + " semantic_hash, source_hash, state, fetched_at, published_at) VALUES"
+            + " (UUID_TO_BIN(UUID()), ?, 1, '01 02 03 04 05 06', 7, ?, ?, 'VERIFIED', NOW(6),"
+            + " NOW(6))",
+        ROUND,
+        new byte[32],
+        new byte[32]);
+    java.util.concurrent.CountDownLatch locked = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      java.util.concurrent.Future<?> publisher =
+          pool.submit(
+              () ->
+                  tx.executeWithoutResult(
+                      s -> {
+                        jdbc.update(
+                            "UPDATE lotto_round SET published_result_id = (SELECT id FROM"
+                                + " draw_result) WHERE round_no = ?",
+                            ROUND);
+                        locked.countDown();
+                        try {
+                          release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                          Thread.currentThread().interrupt();
+                        }
+                      }));
+      assertThat(locked.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      java.util.concurrent.Future<?> canceller = pool.submit(() -> cancel(recommended, 1));
+      Thread.sleep(500);
+      assertThat(canceller.isDone()).isFalse();
+      release.countDown();
+      publisher.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      canceller.get(30, java.util.concurrent.TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+
+    assertThat(count("job WHERE job_type = 'EVALUATE_RECORD'")).isEqualTo(1);
+  }
+
   private PurchaseResult register(List<LottoNumbers> sets) {
     return tx.execute(s -> store.register(member, ROUND, sets));
   }
