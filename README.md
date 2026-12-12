@@ -135,6 +135,8 @@ docker compose --env-file .env.personal -f docker-compose.personal.yml up -d --b
 - 관리 명령은 `docker compose --env-file .env.personal -f docker-compose.personal.yml run --rm app <명령>`으로 실행합니다. `--rm`을 빼면 인증 앱 등록 정보가 컨테이너 로그에 남습니다.
 - 백업: `scripts/personal/backup.sh`를 cron에 매일 04:30으로 겁니다(DB 덤프와 삭제 기록, 7일치).
 - 복원: `scripts/personal/restore.sh <백업 파일>`. DB를 백업으로 되돌리고 삭제 기록을 다시 적용한 뒤 앱을 띄웁니다.
+- 백업 묶음에는 `config/*.yml`(oauth-client, secrets, access, integrations)이 들어가지 않습니다. 새 서버로 옮길 때 다시 만들어야 하므로 따로 보관합니다. `secrets.yml`의 키가 바뀌면 암호화해 저장한 값(관리자 인증 앱 비밀값 등)을 읽지 못합니다.
+- 갱신: 새 코드를 받은 뒤 `./gradlew bootJar`로 jar를 다시 만들고 `docker compose --env-file .env.personal -f docker-compose.personal.yml up -d --build app`으로 앱만 다시 띄웁니다. 이미지는 호스트의 `build/libs` jar를 복사하므로 jar를 다시 만들지 않으면 옛 코드로 뜹니다.
 
 ## License
 
