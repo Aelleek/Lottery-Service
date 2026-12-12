@@ -162,7 +162,7 @@ class AuthWebMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("회원 토큰은 그 세션에만 맞고, 로그아웃은 POST와 토큰이 필요하며 그 세션만 지운다")
+  @DisplayName("회원 토큰은 그 세션에만 맞고, 로그아웃은 POST와 토큰이 필요하며 그 세션만 지우고 Secure 삭제 쿠키를 내린다")
   void memberSessionAndLogout() throws Exception {
     MemberLogin login = accounts.login(OAuthProvider.KAKAO, "web-" + System.nanoTime());
     MemberPrincipal principal = MemberPrincipal.of(login, OAuthProvider.KAKAO);
@@ -204,12 +204,21 @@ class AuthWebMySqlTest extends MySqlContainerSupport {
     assertThat(sessionExists(session)).isTrue();
     assertThat(sessionExists(otherDevice)).isTrue();
 
-    mvc.perform(
-            post("/logout")
-                .cookie(session)
-                .header("X-CSRF-TOKEN", token)
-                .with(oauth2Login().oauth2User(principal)))
-        .andExpect(status().is3xxRedirection());
+    MvcResult loggedOut =
+        mvc.perform(
+                post("/logout")
+                    .cookie(session)
+                    .header("X-CSRF-TOKEN", token)
+                    .with(oauth2Login().oauth2User(principal)))
+            .andExpect(status().is3xxRedirection())
+            .andReturn();
+    assertThat(loggedOut.getResponse().getHeaders("Set-Cookie"))
+        .anyMatch(
+            c ->
+                c.startsWith("__Host-lottery_session=;")
+                    && c.contains("Max-Age=0")
+                    && c.contains("Secure")
+                    && c.contains("Path=/"));
 
     assertThat(authVersion(login.memberId())).isEqualTo(login.authVersion());
     assertThat(sessionExists(session)).isFalse();
