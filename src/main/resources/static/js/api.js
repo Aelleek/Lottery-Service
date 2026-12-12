@@ -158,11 +158,22 @@ const Ui = (() => {
       const out = el('button', '로그아웃', 'secondary');
       out.type = 'button';
       out.addEventListener('click', async () => {
-        try {
-          await fetch('/logout', { method: 'POST', headers: { 'X-CSRF-TOKEN': state.csrfToken }, credentials: 'same-origin' });
-        } finally {
-          window.location.assign('/');
+        const logout = () => fetch('/logout', {
+          method: 'POST',
+          headers: { 'X-CSRF-TOKEN': Api.session ? Api.session.csrfToken : '' },
+          credentials: 'same-origin'
+        });
+        out.disabled = true;
+        let res = await logout().catch(() => null);
+        if (res && res.status === 403) {
+          res = await Api.loadSession().then(logout).catch(() => null);
         }
+        if (res && res.ok) {
+          window.location.assign('/');
+          return;
+        }
+        out.disabled = false;
+        slot.appendChild(el('span', '로그아웃하지 못했습니다. 다시 눌러 주세요', 'muted'));
       });
       slot.appendChild(out);
     } else {
