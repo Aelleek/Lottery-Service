@@ -32,7 +32,27 @@ public class OAuthClientRegistrationConfig {
             new OAuth2ClientPropertiesMapper(properties).asClientRegistrations().values());
     if (mode.personal()) {
       registrations.removeIf(r -> !PERSONAL_PROVIDERS.contains(r.getRegistrationId()));
+      requireGoogle(registrations);
     }
     return new InMemoryClientRegistrationRepository(registrations);
+  }
+
+  private static void requireGoogle(List<ClientRegistration> registrations) {
+    boolean ready =
+        registrations.stream()
+            .anyMatch(
+                r ->
+                    "google".equals(r.getRegistrationId())
+                        && configured(r.getClientId())
+                        && configured(r.getClientSecret()));
+    if (!ready) {
+      throw new IllegalStateException(
+          "personal mode requires google client-id and client-secret"
+              + " (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET or config/oauth-client.yml)");
+    }
+  }
+
+  private static boolean configured(String value) {
+    return value != null && !value.isBlank() && !value.contains("${");
   }
 }

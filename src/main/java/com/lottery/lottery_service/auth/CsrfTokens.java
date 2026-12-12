@@ -7,7 +7,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Base64;
 import org.springframework.stereotype.Component;
 
@@ -85,9 +84,8 @@ public class CsrfTokens {
     } catch (IllegalArgumentException e) {
       return false;
     }
-    Instant now = clock.instant();
-    Instant issued = Instant.ofEpochSecond(issuedAt);
-    if (issued.isAfter(now.plusSeconds(60)) || !issued.plus(VALIDITY).isAfter(now)) {
+    long now = clock.instant().getEpochSecond();
+    if (issuedAt > now + 60 || issuedAt <= now - VALIDITY.getSeconds()) {
       return false;
     }
     byte[] expected;

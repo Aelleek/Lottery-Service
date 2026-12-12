@@ -3,6 +3,7 @@ package com.lottery.lottery_service.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.lottery.lottery_service.account.AccountStore;
+import com.lottery.lottery_service.account.ClaimResult;
 import com.lottery.lottery_service.account.GuestCookieProperties;
 import com.lottery.lottery_service.account.GuestCredential;
 import com.lottery.lottery_service.account.GuestCredentialStore;
@@ -107,6 +108,36 @@ class LoginSuccessHandlerMySqlTest extends MySqlContainerSupport {
             SessionLifetime.expired(
                 request.getSession(false), loggedInAt.plus(SessionLifetime.MAX)))
         .isTrue();
+  }
+
+  @Test
+  @DisplayName("귀속 중 예외가 나면 로그인은 끝내고 비회원 쿠키는 지우지 않는다")
+  void keepsGuestCookieWhenClaimFails() throws Exception {
+    GuestCredential guest = credentials.issue();
+    MemberLogin login = accounts.login(OAuthProvider.NAVER, "naver-4");
+    DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
+    SubjectClaimStore failing =
+        new SubjectClaimStore(jdbc, tm, clock) {
+          @Override
+          public ClaimResult claim(long guestSubjectId, long memberSubjectId) {
+            throw new IllegalStateException("db down");
+          }
+        };
+    GuestIssueService issuer =
+        new GuestIssueService(
+            credentials, new GuestIssueRateLimiter(clock), clock, GuestCookieProperties.defaults());
+    LoginSuccessHandler failingHandler =
+        new LoginSuccessHandler(credentials, issuer, failing, clock);
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/login/oauth2/code/naver");
+    request.setCookies(new Cookie("__Host-lottery_guest", guest.token()));
+    MockHttpServletResponse response = new MockHttpServletResponse();
+
+    failingHandler.onAuthenticationSuccess(request, response, auth(login));
+
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM subject_claim", Long.class)).isZero();
+    assertThat(response.getHeaders("Set-Cookie"))
+        .noneMatch(c -> c.startsWith("__Host-lottery_guest="));
+    assertThat(response.getRedirectedUrl()).isEqualTo("/");
   }
 
   @Test

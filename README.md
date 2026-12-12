@@ -124,11 +124,13 @@ cp .env.personal.example .env.personal                 # DB 비밀번호, 백업
 cp config/access.example.yml config/access.yml          # 가입 허용 목록
 cp config/secrets.example.yml config/secrets.yml        # 키(openssl rand -base64 32)
 cp config/integrations.example.yml config/integrations.yml  # Discord 웹훅
-# config/oauth-client.yml에 구글 OAuth 클라이언트 ID와 시크릿
+cp config/oauth-client.example.yml config/oauth-client.yml  # 구글 OAuth 클라이언트 ID와 시크릿
 ./gradlew bootJar
 docker compose --env-file .env.personal -f docker-compose.personal.yml up -d --build
 ```
 
+- 구글 클라이언트 ID나 시크릿이 비어 있으면 앱이 시작하지 않습니다.
+- 앞단(Caddy, Tailscale 등) 뒤에 두면 `.env.personal`의 `LOTTERY_TRUSTED_PROXIES`에 앱 컨테이너가 보는 앞단 주소를 정규식으로 넣습니다. 비워 두면 구글 콜백 주소가 http로 만들어지고 변경 요청이 403이 됩니다.
 - 허용 목록 밖 계정으로 로그인하면 거절 화면에 `google:<ID>`가 나옵니다. 이 값을 `config/access.yml`에 넣고 앱을 다시 띄웁니다.
 - 관리 명령은 `docker compose --env-file .env.personal -f docker-compose.personal.yml run --rm app <명령>`으로 실행합니다. `--rm`을 빼면 인증 앱 등록 정보가 컨테이너 로그에 남습니다.
 - 백업: `scripts/personal/backup.sh`를 cron에 매일 04:30으로 겁니다(DB 덤프와 삭제 기록, 7일치).
