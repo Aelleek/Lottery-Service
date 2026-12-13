@@ -9,7 +9,6 @@ import com.lottery.lottery_service.pension.recommendation.PensionTicketGenerator
 import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -20,7 +19,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 /** 연금복권 추천 {@code POST /api/v1/pension/recommendations}(12 4·9절). 회원만 쓴다. 응답은 캐시하지 않는다. */
 @RestController
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class PensionRecommendationController {
 
   private final PensionRecommendationService recommendations;

@@ -8,7 +8,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -18,7 +17,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 /** 연금복권 내 기록 조회 {@code GET /api/v1/me/pension/records}(12 5·9절). 주체는 세션에서만 구하고 응답은 캐시하지 않는다. */
 @RestController
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class PensionRecordController {
 
   private static final int MAX_CURSOR = 4096;

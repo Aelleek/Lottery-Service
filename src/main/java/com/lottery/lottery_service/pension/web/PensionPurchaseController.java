@@ -17,7 +17,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -30,7 +29,6 @@ import org.springframework.web.bind.annotation.RestController;
  * 연금복권 구매 등록 {@code POST /api/v1/me/pension/purchases}(12 5·9절). 회원만 쓴다. 같은 요청을 다시 보내면 처음 결과를 준다.
  */
 @RestController
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class PensionPurchaseController {
 
   private final PensionPurchaseCommandService purchases;

@@ -24,7 +24,6 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -42,7 +41,6 @@ import org.springframework.web.bind.annotation.RestController;
  * 남는다. 같은 키 재전송은 {@link AdminCommandRunner}가 맡는다. 직접 등록은 최근 5분 재인증이 필요하다.
  */
 @RestController
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class PensionAdminController {
 
   private final AdminAccess access;

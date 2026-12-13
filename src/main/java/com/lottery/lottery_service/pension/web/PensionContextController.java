@@ -5,7 +5,6 @@ import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.pension.round.PensionRoundStore;
 import java.time.Clock;
 import java.time.Instant;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -14,7 +13,6 @@ import org.springframework.web.bind.annotation.RestController;
  * SCHEDULE_UNAVAILABLE}.
  */
 @RestController
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class PensionContextController {
 
   private final PensionRoundStore rounds;
