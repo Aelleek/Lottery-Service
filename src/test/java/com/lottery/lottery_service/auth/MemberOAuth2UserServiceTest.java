@@ -72,6 +72,20 @@ class MemberOAuth2UserServiceTest {
     verifyNoInteractions(accounts);
   }
 
+  @Test
+  @DisplayName("제공자 사용자 ID가 비었거나 형식이 아니면 회원을 찾지 않고 missing_provider_user_id로 거부한다")
+  void missingProviderUserIdRejected() {
+    for (Object id : List.of(" ", Map.of("nested", 1))) {
+      assertThatThrownBy(() -> service(Map.of("id", id)).loadUser(request("kakao")))
+          .isInstanceOf(OAuth2AuthenticationException.class)
+          .satisfies(
+              e ->
+                  assertThat(((OAuth2AuthenticationException) e).getError().getErrorCode())
+                      .isEqualTo("missing_provider_user_id"));
+    }
+    verifyNoInteractions(accounts);
+  }
+
   private MemberOAuth2UserService service(Map<String, Object> attributes) {
     OAuth2User delegateUser = new DefaultOAuth2User(List.of(), attributes, "id");
     return new MemberOAuth2UserService(
