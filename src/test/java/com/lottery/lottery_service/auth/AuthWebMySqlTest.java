@@ -60,7 +60,6 @@ class AuthWebMySqlTest extends MySqlContainerSupport {
     registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
     registry.add("spring.flyway.enabled", () -> "true");
     registry.add("spring.session.jdbc.initialize-schema", () -> "never");
-    registry.add("lottery.api-v1.enabled", () -> "true");
     // 테스트 설정(src/test/resources/application.yml)이 제품 설정을 가리므로 운영 쿠키 설정을 다시 넣는다.
     // 제품 설정 값은 ProductionConfigTest가 확인한다.
     registry.add("server.servlet.session.cookie.name", () -> "__Host-lottery_session");

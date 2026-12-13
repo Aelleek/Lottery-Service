@@ -98,10 +98,7 @@ server:
         secure: true
         same-site: Lax
 
-# 새 API(/api/v1)는 Flyway 스키마를 쓴다.
 lottery:
-  api-v1:
-    enabled: true
   # 동행복권 결과 화면이 부르는 주소. 회차 번호를 끝에 붙여 부른다(03 3절, D-060).
   result-api:
     url: https://www.dhlottery.co.kr/lt645/selectPstLt645InfoNew.do?srchDir=center&srchLtEpsd=
