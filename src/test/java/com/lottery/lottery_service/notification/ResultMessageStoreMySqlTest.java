@@ -1716,6 +1716,54 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("보내기 직전 재확인은 진행 중인 탈퇴 접수의 커밋을 기다린 뒤 보고 보내지 않는다(05 11절 3번)")
+  void recheckWaitsForWithdrawal() throws Exception {
+    tx.execute(s -> store.createMissing(ROUND));
+    long id = message(fourthMember);
+    java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      java.util.concurrent.Future<?> withdraw =
+          pool.submit(
+              () ->
+                  tx.executeWithoutResult(
+                      s -> {
+                        jdbc.queryForList(
+                            "SELECT s.id FROM actor_subject s JOIN member m ON m.id = s.member_id"
+                                + " WHERE s.member_id = ? FOR UPDATE",
+                            fourthMember);
+                        jdbc.update(
+                            "UPDATE member SET state = 'WITHDRAWING' WHERE id = ?", fourthMember);
+                        held.countDown();
+                        try {
+                          release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                          Thread.currentThread().interrupt();
+                        }
+                        jdbc.update(
+                            "UPDATE delivery_message SET state = 'SUPPRESSED', version = version + 1"
+                                + " WHERE member_id = ? AND state IN ('PENDING','RETRY_WAIT','HALTED')",
+                            fourthMember);
+                      }));
+      held.await(5, java.util.concurrent.TimeUnit.SECONDS);
+      java.util.concurrent.Future<Boolean> recheck =
+          pool.submit(() -> tx.execute(s -> store.recheck(id)));
+      Thread.sleep(300);
+      assertThat(recheck.isDone()).isFalse();
+      release.countDown();
+      withdraw.get(5, java.util.concurrent.TimeUnit.SECONDS);
+
+      assertThat(recheck.get(5, java.util.concurrent.TimeUnit.SECONDS)).isFalse();
+      assertThat(state(fourthMember)).isEqualTo("SUPPRESSED");
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
   @DisplayName(
       "계획 완료가 회차 행을 잡고 있는 동안 다시 보내기와 메시지 만들기는 기다렸다가, 완료가 커밋되면 거부하고 새 메시지를 만들지 않는다(05 8.7절)")
   void resendWaitsForPlanClose() throws Exception {
