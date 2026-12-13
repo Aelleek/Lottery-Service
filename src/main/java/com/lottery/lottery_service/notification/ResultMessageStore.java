@@ -98,28 +98,42 @@ public class ResultMessageStore {
 
   /**
    * 보내기 직전에 자격을 다시 확인한다(05 8.2절 4번). 회원이 활성 상태가 아니거나, 알림 수신이 꺼졌거나, 더는 대상 기록이 없으면 SUPPRESSED로 바꾼다.
+   * 탈퇴 접수와 같은 순서(주체·회원 → 메시지)로 잠가, 진행 중인 탈퇴가 있으면 그 커밋을 기다린 뒤 본다(05 11절 3번, 04 4절).
    *
    * @return 보내도 되면 {@code true}
    */
   public boolean recheck(long messageId) {
+    List<Long> owners =
+        jdbc.queryForList(
+            "SELECT member_id FROM delivery_message WHERE id = ?", Long.class, messageId);
+    if (owners.isEmpty()) {
+      return false;
+    }
+    long member = owners.get(0);
+    List<String> memberStates =
+        jdbc.queryForList(
+            "SELECT m.state FROM member m LEFT JOIN actor_subject s ON s.member_id = m.id"
+                + " WHERE m.id = ? FOR SHARE",
+            String.class,
+            member);
     List<Map<String, Object>> rows =
         jdbc.queryForList(
-            "SELECT member_id, round_no FROM delivery_message WHERE id = ?"
+            "SELECT round_no FROM delivery_message WHERE id = ?"
                 + " AND state IN ('PENDING','RETRY_WAIT') FOR UPDATE",
             messageId);
     if (rows.isEmpty()) {
       return false;
     }
-    long member = ((Number) rows.get(0).get("member_id")).longValue();
     int round = ((Number) rows.get(0).get("round_no")).intValue();
-    Boolean eligible =
-        jdbc.queryForObject(
-            "SELECT m.state = 'ACTIVE' AND COALESCE(c.notify_enabled, FALSE)"
-                + " FROM member m LEFT JOIN member_contact c ON c.member_id = m.id WHERE m.id = ?"
-                + " FOR SHARE OF c",
-            Boolean.class,
-            member);
-    if (Boolean.TRUE.equals(eligible) && targets.target(round, member) != null) {
+    boolean eligible =
+        !memberStates.isEmpty()
+            && "ACTIVE".equals(memberStates.get(0))
+            && jdbc.queryForList(
+                    "SELECT notify_enabled FROM member_contact WHERE member_id = ? FOR SHARE",
+                    Boolean.class,
+                    member)
+                .contains(Boolean.TRUE);
+    if (eligible && targets.target(round, member) != null) {
       return true;
     }
     jdbc.update(
