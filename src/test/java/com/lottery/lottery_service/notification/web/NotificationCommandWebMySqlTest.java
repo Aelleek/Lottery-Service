@@ -59,7 +59,6 @@ class NotificationCommandWebMySqlTest extends MySqlContainerSupport {
     registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
     registry.add("spring.flyway.enabled", () -> "true");
     registry.add("spring.session.jdbc.initialize-schema", () -> "never");
-    registry.add("lottery.api-v1.enabled", () -> "true");
     registry.add("server.servlet.session.cookie.name", () -> "__Host-lottery_session");
   }
 
