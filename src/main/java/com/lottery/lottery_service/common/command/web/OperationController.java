@@ -5,8 +5,6 @@ import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.common.web.CanonicalUuid;
 import com.lottery.lottery_service.common.web.RequestSubject;
-import com.lottery.lottery_service.recommendation.RecommendationView;
-import com.lottery.lottery_service.recommendation.web.RecommendationController;
 import java.time.Clock;
 import java.util.Map;
 import java.util.UUID;
@@ -62,9 +60,6 @@ public class OperationController {
                   clock.instant()));
     }
     Object data = ((OperationQuery.Outcome.Done) outcome).data();
-    if (data instanceof RecommendationView view) {
-      data = RecommendationController.toData(view);
-    }
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
         .body(
