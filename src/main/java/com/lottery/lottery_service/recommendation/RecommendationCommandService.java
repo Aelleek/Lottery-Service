@@ -3,7 +3,6 @@ package com.lottery.lottery_service.recommendation;
 import static com.lottery.lottery_service.common.db.DbValues.bytes;
 
 import com.lottery.lottery_service.common.command.CommandOperationStore;
-import com.lottery.lottery_service.common.command.CommandResultLoader;
 import com.lottery.lottery_service.common.command.CommandStart;
 import com.lottery.lottery_service.common.command.CommandToken;
 import com.lottery.lottery_service.common.command.CommandTokenCodec;
@@ -34,7 +33,7 @@ import org.springframework.stereotype.Component;
  * 기한(추첨일+30일)이 지났으면 {@code RESPONSE_EXPIRED}다.
  */
 @Component
-public class RecommendationCommandService implements CommandResultLoader {
+public class RecommendationCommandService {
 
   /** 추천 명령 종류. 명령 토큰에 묶인다. */
   public static final String OPERATION = "RECOMMEND";
@@ -128,16 +127,10 @@ public class RecommendationCommandService implements CommandResultLoader {
     }
   }
 
-  @Override
-  public String operation() {
-    return OPERATION;
-  }
-
   /**
    * 끝난 추천 명령의 처음 5세트. 원본이나 추천 기록 하나라도 지워졌으면 {@code RESPONSE_EXPIRED}(2026-11-09 Q8), 다른 주체면 {@code
-   * NOT_FOUND}.
+   * NOT_FOUND}. 명령 조회는 {@code recommendation.web.RecommendationResultLoader}가 이것을 부른다.
    */
-  @Override
   public RecommendationView load(
       long subjectId, UUID operationPublicId, UUID resourcePublicId, String completionCode) {
     return load(operationPublicId, subjectId, resourcePublicId);
