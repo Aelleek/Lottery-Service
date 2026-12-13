@@ -14,7 +14,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -27,7 +26,6 @@ import org.springframework.web.bind.annotation.RestController;
 /** 구매 등록({@code POST /me/lotto/purchases}). 회원만 쓴다. 같은 요청을 다시 보내면 처음 결과를 준다(D-057). */
 @RestController
 @RequestMapping("/api/v1")
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class PurchaseController {
 
   private final PurchaseCommandService purchases;

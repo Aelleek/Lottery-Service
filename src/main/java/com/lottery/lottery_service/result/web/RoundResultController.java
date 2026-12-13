@@ -14,7 +14,6 @@ import com.lottery.lottery_service.result.query.RoundResultQuery;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -23,11 +22,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 인증 없이 쓰는 결과 API(06 2절): {@code GET /api/v1/lotto/rounds/{round}/result}와 {@code POST
- * /api/v1/lotto/check}. 즉시 확인은 입력 번호를 저장하거나 로그에 남기지 않는다. 새 API는 {@code
- * lottery.api-v1.enabled=true}일 때만 연다.
+ * /api/v1/lotto/check}. 즉시 확인은 입력 번호를 저장하거나 로그에 남기지 않는다.
  */
 @RestController
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class RoundResultController {
 
   private final RoundResultQuery results;
