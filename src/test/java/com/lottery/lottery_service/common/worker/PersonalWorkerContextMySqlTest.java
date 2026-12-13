@@ -33,7 +33,6 @@ class PersonalWorkerContextMySqlTest extends MySqlContainerSupport {
     registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
     registry.add("spring.flyway.enabled", () -> "true");
     registry.add("spring.session.jdbc.initialize-schema", () -> "never");
-    registry.add("lottery.api-v1.enabled", () -> "true");
     registry.add("lottery.worker.enabled", () -> "true");
     registry.add("lottery.release-mode", () -> "personal");
     registry.add("lottery.deletion-journal.path", () -> "./build/personal-worker/journal.jsonl");
