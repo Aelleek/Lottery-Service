@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.preauth.PreAuthenticatedAuthenticationToken;
 import org.springframework.web.servlet.ModelAndView;
@@ -69,6 +70,40 @@ class CsrfFilterTest {
     MockHttpServletRequest logout = request("POST", "/logout");
     assertThat(pass(logout)).isFalse();
     assertThat(rejected).containsExactly(ErrorCode.CSRF_REJECTED, ErrorCode.CSRF_REJECTED);
+  }
+
+  @Test
+  @DisplayName("회원 주체의 변경 요청은 지금 세션에 묶은 회원 토큰이 있어야 하고, 세션이 없거나 다른 세션·비회원 토큰이면 거절한다")
+  void memberTokenBoundToSession() throws Exception {
+    MemberPrincipal member =
+        new MemberPrincipal(7, UUID.randomUUID(), 11, UUID.randomUUID(), 0, OAuthProvider.GOOGLE);
+    SecurityContextHolder.getContext()
+        .setAuthentication(new PreAuthenticatedAuthenticationToken(member, null, List.of()));
+    MockHttpSession session = new MockHttpSession(null, "session-a");
+
+    MockHttpServletRequest valid = request("POST", "/api/v1/command-tokens");
+    valid.setSession(session);
+    valid.addHeader(CsrfFilter.HEADER, tokens.issue(member, "session-a"));
+    assertThat(pass(valid)).isTrue();
+
+    MockHttpServletRequest noSession = request("POST", "/api/v1/command-tokens");
+    noSession.addHeader(CsrfFilter.HEADER, tokens.issue(member, "session-a"));
+    assertThat(pass(noSession)).isFalse();
+
+    MockHttpServletRequest otherSession = request("POST", "/api/v1/command-tokens");
+    otherSession.setSession(session);
+    otherSession.addHeader(CsrfFilter.HEADER, tokens.issue(member, "session-b"));
+    assertThat(pass(otherSession)).isFalse();
+
+    MockHttpServletRequest guestToken = request("POST", "/api/v1/command-tokens");
+    guestToken.setSession(session);
+    guestToken.addHeader(CsrfFilter.HEADER, tokens.issue(guest));
+    assertThat(pass(guestToken)).isFalse();
+
+    MockHttpServletRequest missing = request("POST", "/api/v1/command-tokens");
+    missing.setSession(session);
+    assertThat(pass(missing)).isFalse();
+    assertThat(rejected).hasSize(4).containsOnly(ErrorCode.CSRF_REJECTED);
   }
 
   @Test
