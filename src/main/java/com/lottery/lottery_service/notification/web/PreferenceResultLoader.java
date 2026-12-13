@@ -7,13 +7,11 @@ import com.lottery.lottery_service.notification.verify.ContactCipher;
 import com.lottery.lottery_service.notification.verify.PreferenceCommandService;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /** 끝난 알림 설정 변경 명령의 결과(openapi {@code Preference}, 지금 설정)를 명령 조회에 준다. */
 @Component
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class PreferenceResultLoader implements CommandResultLoader {
 
   private final JdbcTemplate jdbc;

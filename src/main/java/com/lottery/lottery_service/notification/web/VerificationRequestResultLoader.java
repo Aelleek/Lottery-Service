@@ -11,13 +11,11 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /** 끝난 인증 코드 발급 명령의 처음 결과(openapi {@code ChallengeData})를 명령 조회에 준다. */
 @Component
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class VerificationRequestResultLoader implements CommandResultLoader {
 
   private final JdbcTemplate jdbc;

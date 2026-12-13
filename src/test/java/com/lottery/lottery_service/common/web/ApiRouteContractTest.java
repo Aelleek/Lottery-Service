@@ -27,7 +27,7 @@ import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 
 /** Checks that the served {@code /api/v1} routes and their parameters match openapi. */
-@SpringBootTest(properties = "lottery.api-v1.enabled=true")
+@SpringBootTest
 class ApiRouteContractTest {
 
   private static final Path OPENAPI = Path.of("docs/contracts/openapi.yaml");

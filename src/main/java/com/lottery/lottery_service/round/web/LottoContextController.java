@@ -4,16 +4,14 @@ import com.lottery.lottery_service.round.RoundStore;
 import com.lottery.lottery_service.round.domain.RoundContext;
 import java.time.Clock;
 import java.time.Instant;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
  * {@code GET /api/v1/lotto/context}: 현재 회차, 일정 버전, 추천 가능 여부, 다음 개시 시각(06 2절). 일정을 확인할 수 없으면 503
- * {@code SCHEDULE_UNAVAILABLE}이다. 새 API는 {@code lottery.api-v1.enabled=true}일 때만 연다.
+ * {@code SCHEDULE_UNAVAILABLE}이다.
  */
 @RestController
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class LottoContextController {
 
   private final RoundStore rounds;

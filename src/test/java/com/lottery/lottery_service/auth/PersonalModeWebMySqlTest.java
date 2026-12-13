@@ -65,7 +65,6 @@ class PersonalModeWebMySqlTest extends MySqlContainerSupport {
     registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
     registry.add("spring.flyway.enabled", () -> "true");
     registry.add("spring.session.jdbc.initialize-schema", () -> "never");
-    registry.add("lottery.api-v1.enabled", () -> "true");
     registry.add("server.servlet.session.cookie.name", () -> SESSION_COOKIE);
     registry.add("server.servlet.session.cookie.secure", () -> "true");
     registry.add("lottery.release-mode", () -> "personal");
