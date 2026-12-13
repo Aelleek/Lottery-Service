@@ -22,6 +22,8 @@ import com.lottery.lottery_service.recommendation.filter.SameEndDigitFilter;
 import com.lottery.lottery_service.recommendation.filter.ThreeZoneFilter;
 import com.lottery.lottery_service.recommendation.generator.RecommendationCondition;
 import com.lottery.lottery_service.recommendation.generator.RecommendationGenerator;
+import com.lottery.lottery_service.recommendation.web.RecommendationController;
+import com.lottery.lottery_service.recommendation.web.RecommendationResultLoader;
 import com.lottery.lottery_service.round.RoundStore;
 import com.lottery.lottery_service.round.domain.RoundSchedule;
 import com.lottery.lottery_service.stats.UsageEventStore;
@@ -154,8 +156,11 @@ class RecommendationCommandServiceMySqlTest extends MySqlContainerSupport {
     UUID operation =
         DbValues.uuid(jdbc.queryForObject("SELECT public_id FROM command_operation", byte[].class));
 
-    assertThat(new OperationQuery(jdbc, List.of(commands)).find(subject, operation))
-        .isEqualTo(new OperationQuery.Outcome.Done(operation, first));
+    assertThat(
+            new OperationQuery(jdbc, List.of(new RecommendationResultLoader(commands)))
+                .find(subject, operation))
+        .isEqualTo(
+            new OperationQuery.Outcome.Done(operation, RecommendationController.toData(first)));
   }
 
   @Test
