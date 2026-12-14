@@ -12,6 +12,7 @@
 - 명령 응답은 `operationId, status, data, serverTime`이다. 오류는 `code, message, retryable, requestId, details`다. `details`에는 입력 위치나 재시도 시각 같은 안전한 정보만 넣는다.
 - 오류 코드 목록과 뜻은 openapi의 `Error.code`에 있다 **[미확인]**. 화면은 `message`가 아니라 `code`로 동작을 나눈다.
 - 다른 회원의 자원은 존재 여부도 알 수 없게 404로 답한다.
+- 형식이 틀린 경로의 자원 ID(예: UUID 자리에 35자)도 "없거나 본인 것이 아님"과 같이 404로 답한다. 회차처럼 자원 ID가 아닌 값의 형식 오류는 400 `VALIDATION_FAILED`다.
 - 조회 실패를 빈 목록으로 바꾸지 않는다. 429와 503에는 `Retry-After`를 준다. 브라우저는 입력 내용을 유지한다.
 
 ### 1.1 같은 요청의 반복
