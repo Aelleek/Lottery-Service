@@ -132,6 +132,16 @@ class OpenApiContractTest {
         .doesNotThrowAnyException();
   }
 
+  @Test
+  @DisplayName("보안 헤더 검사는 즉시 확인 응답에도 no-store를 요구한다")
+  void instantCheckNeedsNoStore() throws Exception {
+    MvcResult result = result("POST", "/api/v1/lotto/check", "{}", 200, "{}");
+    assertThatThrownBy(() -> new OpenApiContract(true).handle(result))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("POST /lotto/check")
+        .hasMessageContaining("no-store");
+  }
+
   private static MvcResult result(String method, String uri, int status, String body)
       throws Exception {
     return result(method, uri, "", status, body);
