@@ -5,6 +5,7 @@ import com.lottery.lottery_service.common.job.JobLease;
 import com.lottery.lottery_service.common.job.JobStep;
 import com.lottery.lottery_service.common.job.JobStore;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -15,8 +16,9 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * 결과 수집 job(07 1절). 한 번 수집하고, 아직 게시되지 않았거나 직접 등록한 게시본을 결과 API가 아직 확인(같으면 확인 표시, 다르면 격리)하지 않았으면
- * {@link CollectionSchedule}의 다음 시각에 다음 시도를 등록한다(05 6절 직접 등록 5번). 시도마다 job이 하나라 중복 키에 시각을 넣는다. 게시되지
- * 않았으면 그 시도의 결과(미발표, 수집 실패)를 job의 마지막 오류 코드로 남겨 결과 조회가 미발표와 수집 지연을 나눈다. 외부 호출이 있어 실행기의 트랜잭션 밖에서 돈다.
+ * {@link CollectionSchedule}의 다음 시각에 다음 시도를 등록한다(05 6절 직접 등록 5번). 게시된 뒤에도 추첨 뒤 {@link
+ * #FOLLOW_UP}까지는 1시간 간격으로 다시 읽어 비어 있던 1~3등 금액을 채우고 정정을 격리한다. 시도마다 job이 하나라 중복 키에 시각을 넣는다. 게시되지 않았으면
+ * 그 시도의 결과(미발표, 수집 실패)를 job의 마지막 오류 코드로 남겨 결과 조회가 미발표와 수집 지연을 나눈다. 외부 호출이 있어 실행기의 트랜잭션 밖에서 돈다.
  */
 @Component
 public class ResultCollectJobHandler implements JobHandler {
@@ -29,6 +31,9 @@ public class ResultCollectJobHandler implements JobHandler {
 
   /** 시도가 결과 API 호출이나 응답 검증에서 실패했을 때 job에 남기는 코드(07 2.2절). */
   public static final String FETCH_ERROR = "RESULT_FETCH_ERROR";
+
+  /** 게시 뒤에도 추첨 시각부터 이 기간까지 다시 읽는다. */
+  public static final Duration FOLLOW_UP = Duration.ofDays(7);
 
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -73,7 +78,7 @@ public class ResultCollectJobHandler implements JobHandler {
     int roundNo = payload.path("roundNo").asInt();
     Instant drawAt = Instant.parse(payload.path("drawAt").asString());
     ParsedDraw parsed = null;
-    if (needsCollection(roundNo)) {
+    if (needsCollection(roundNo) || inFollowUp(roundNo, drawAt)) {
       parsed = collector.collect(roundNo).parsed();
     }
     if (needsCollection(roundNo)) {
@@ -82,6 +87,14 @@ public class ResultCollectJobHandler implements JobHandler {
       tx.executeWithoutResult(
           status -> {
             jobs.saveResult(lease, code, null);
+            if (!hasWaitingAttempt(roundNo, lease.id())) {
+              schedule(roundNo, drawAt, next);
+            }
+          });
+    } else if (inFollowUp(roundNo, drawAt)) {
+      Instant next = clock.instant().plus(CollectionSchedule.LONG_INTERVAL);
+      tx.executeWithoutResult(
+          status -> {
             if (!hasWaitingAttempt(roundNo, lease.id())) {
               schedule(roundNo, drawAt, next);
             }
@@ -126,6 +139,17 @@ public class ResultCollectJobHandler implements JobHandler {
                 + " WHERE q.round_no = r.round_no AND q.state = 'QUARANTINED'))"
                 + " FROM lotto_round r LEFT JOIN draw_result d ON d.id = r.published_result_id"
                 + " WHERE r.round_no = ?",
+            Boolean.class,
+            roundNo));
+  }
+
+  private boolean inFollowUp(int roundNo, Instant drawAt) {
+    if (!clock.instant().isBefore(drawAt.plus(FOLLOW_UP))) {
+      return false;
+    }
+    return Boolean.TRUE.equals(
+        jdbc.queryForObject(
+            "SELECT published_result_id IS NOT NULL FROM lotto_round WHERE round_no = ?",
             Boolean.class,
             roundNo));
   }

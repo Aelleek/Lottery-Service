@@ -46,7 +46,8 @@ public final class OpenApiContract implements ResultHandler {
   private static final Set<String> METHODS = Set.of("get", "post", "put", "patch", "delete");
   private static final Pattern LEADING_STATUSES = Pattern.compile("^(\\d{3}(?:·\\d{3})*)");
   private static final String OTHER_FORMAT_ERRORS = "VALIDATION_FAILED";
-  private static final Set<String> TOKEN_ROUTES = Set.of("/session", "/guest-credentials");
+  private static final Set<String> NO_STORE_ROUTES =
+      Set.of("/session", "/guest-credentials", "/lotto/check");
 
   private final JsonNode spec;
   private final SchemaRegistry factory;
@@ -64,8 +65,8 @@ public final class OpenApiContract implements ResultHandler {
   /**
    * openapi 파일을 읽어 검사기를 만든다.
    *
-   * @param securityHeaders 보안 필터까지 거친 응답이면 true. 주체가 필요한 operation과 토큰을 주는 operation의 응답에 {@code
-   *     Cache-Control: no-store}가 있는지도 본다(03 6.2)
+   * @param securityHeaders 보안 필터까지 거친 응답이면 true. 주체가 필요한 operation, 토큰을 주는 operation, 번호 조합을 그대로
+   *     돌려주는 즉시 확인의 응답에 {@code Cache-Control: no-store}가 있는지도 본다(03 6.2)
    */
   public OpenApiContract(boolean securityHeaders) {
     this.securityHeaders = securityHeaders;
@@ -165,7 +166,7 @@ public final class OpenApiContract implements ResultHandler {
     if (security.isMissingNode()) {
       security = spec.path("security");
     }
-    return !security.isEmpty() || TOKEN_ROUTES.contains(route.template());
+    return !security.isEmpty() || NO_STORE_ROUTES.contains(route.template());
   }
 
   private void checkErrorCode(JsonNode body, int status, String operation) {

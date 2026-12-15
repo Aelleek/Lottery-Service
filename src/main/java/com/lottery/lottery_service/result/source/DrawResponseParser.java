@@ -4,8 +4,14 @@ import com.lottery.lottery_service.common.number.LottoNumber;
 import com.lottery.lottery_service.common.number.LottoNumbers;
 import com.lottery.lottery_service.result.domain.WinningNumbers;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -24,25 +30,18 @@ public final class DrawResponseParser {
   private static final ObjectMapper MAPPER =
       JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
+  private static final DateTimeFormatter DRAW_DATE =
+      DateTimeFormatter.ofPattern("uuuuMMdd").withResolverStyle(ResolverStyle.STRICT);
+
   private DrawResponseParser() {}
 
   /** 요청한 회차의 응답을 읽는다. */
   public static ParsedDraw parse(int requestedRound, String body) {
-    if (body == null || body.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
-      return new ParsedDraw.Invalid("SIZE");
-    }
-    JsonNode json;
+    JsonNode list;
     try {
-      json = MAPPER.readTree(body);
-    } catch (Exception e) {
-      return new ParsedDraw.Invalid("NOT_JSON");
-    }
-    if (json == null || !json.isObject()) {
-      return new ParsedDraw.Invalid("NOT_JSON");
-    }
-    JsonNode list = json.path("data").path("list");
-    if (!list.isArray()) {
-      return new ParsedDraw.Invalid("SHAPE");
+      list = list(body);
+    } catch (InvalidBody e) {
+      return new ParsedDraw.Invalid(e.reason);
     }
     JsonNode item = null;
     boolean newerSeen = false;
@@ -67,6 +66,67 @@ public final class DrawResponseParser {
       return newerSeen ? new ParsedDraw.Invalid("ROUND") : new ParsedDraw.NotAnnounced();
     }
     return parseItem(requestedRound, item);
+  }
+
+  /**
+   * 응답에 든 회차를 모두 읽는다(과거 회차 채우기용). 항목마다 {@link #parse}와 같은 검증을 하고, 같은 회차가 두 번 나오면 그 회차는 실패로 본다.
+   *
+   * @return 회차 순으로 정렬한 목록. 응답 전체를 믿을 수 없으면 사유와 빈 목록
+   */
+  public static Listing parseAll(String body) {
+    JsonNode list;
+    try {
+      list = list(body);
+    } catch (InvalidBody e) {
+      return new Listing(List.of(), e.reason);
+    }
+    Map<Integer, ListedDraw> byRound = new HashMap<>();
+    for (JsonNode item : list) {
+      JsonNode round = item.path("ltEpsd");
+      if (!round.isInt() || round.asInt() <= 0) {
+        continue;
+      }
+      int roundNo = round.asInt();
+      ListedDraw listed = new ListedDraw(roundNo, drawDate(item), parseItem(roundNo, item));
+      if (byRound.putIfAbsent(roundNo, listed) != null) {
+        byRound.put(roundNo, new ListedDraw(roundNo, null, new ParsedDraw.Invalid("ROUND")));
+      }
+    }
+    List<ListedDraw> draws = new ArrayList<>(byRound.values());
+    draws.sort((a, b) -> Integer.compare(a.roundNo(), b.roundNo()));
+    return new Listing(List.copyOf(draws), null);
+  }
+
+  private static JsonNode list(String body) {
+    if (body == null || body.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
+      throw new InvalidBody("SIZE");
+    }
+    JsonNode json;
+    try {
+      json = MAPPER.readTree(body);
+    } catch (Exception e) {
+      throw new InvalidBody("NOT_JSON");
+    }
+    if (json == null || !json.isObject()) {
+      throw new InvalidBody("NOT_JSON");
+    }
+    JsonNode list = json.path("data").path("list");
+    if (!list.isArray()) {
+      throw new InvalidBody("SHAPE");
+    }
+    return list;
+  }
+
+  private static LocalDate drawDate(JsonNode item) {
+    JsonNode date = item.path("ltRflYmd");
+    if (!date.isString()) {
+      return null;
+    }
+    try {
+      return LocalDate.parse(date.asString(), DRAW_DATE);
+    } catch (DateTimeParseException e) {
+      return null;
+    }
   }
 
   private static ParsedDraw parseItem(int requestedRound, JsonNode item) {
@@ -110,5 +170,32 @@ public final class DrawResponseParser {
       return null;
     }
     return node.asLong();
+  }
+
+  /**
+   * 응답에 든 회차 하나.
+   *
+   * @param roundNo 회차
+   * @param drawDate 응답의 추첨일({@code ltRflYmd}). 없거나 형식이 틀리면 {@code null}
+   * @param parsed 그 회차를 읽은 결과
+   */
+  public record ListedDraw(int roundNo, LocalDate drawDate, ParsedDraw parsed) {}
+
+  /**
+   * 응답 전체를 읽은 결과.
+   *
+   * @param draws 회차 순 목록
+   * @param invalidReason 응답 전체를 믿을 수 없을 때의 사유. 읽었으면 {@code null}
+   */
+  public record Listing(List<ListedDraw> draws, String invalidReason) {}
+
+  private static final class InvalidBody extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+    private final String reason;
+
+    InvalidBody(String reason) {
+      super(reason, null, false, false);
+      this.reason = reason;
+    }
   }
 }

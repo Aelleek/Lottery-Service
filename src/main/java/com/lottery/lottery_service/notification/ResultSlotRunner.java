@@ -34,6 +34,7 @@ public class ResultSlotRunner {
   private final TransactionTemplate tx;
   private final Clock clock;
   private final RoundResultQuery results;
+  private final DeliveryPause pause;
 
   /** 실행기를 만든다. */
   public ResultSlotRunner(
@@ -42,7 +43,8 @@ public class ResultSlotRunner {
       MessageSender sender,
       JobStore jobs,
       PlatformTransactionManager transactionManager,
-      Clock clock) {
+      Clock clock,
+      DeliveryPause pause) {
     this.jdbc = jdbc;
     this.messages = messages;
     this.sender = sender;
@@ -50,6 +52,12 @@ public class ResultSlotRunner {
     this.tx = new RetryingTransactionTemplate(transactionManager);
     this.clock = clock;
     this.results = new RoundResultQuery(jdbc);
+    this.pause = pause;
+  }
+
+  /** 사고 대응으로 외부 발송을 멈췄는지(07 7절 2번). */
+  public boolean deliveryPaused() {
+    return pause.paused();
   }
 
   /** 슬롯을 실행하고 결과를 돌려준다. 운영자 알림 대상 슬롯이 실패하면 운영자 알림 job을 등록하고, 마지막 슬롯이 실패하면 남은 메시지를 멈춘다. */
@@ -113,6 +121,12 @@ public class ResultSlotRunner {
       return new SlotResult(false, "EVALUATION_PENDING", 0, 0, 0);
     }
     tx.execute(status -> messages.createMissing(roundNo));
+    if (pause.paused()) {
+      int waiting = messages.sendable(roundNo).size();
+      if (waiting > 0) {
+        return new SlotResult(false, "DELIVERY_PAUSED", waiting, unknownCount(roundNo), 0);
+      }
+    }
     int failed = 0;
     int sent = 0;
     int budgetBlocked = 0;
@@ -170,12 +184,7 @@ public class ResultSlotRunner {
         failed++;
       }
     }
-    int unknown =
-        jdbc.queryForObject(
-            "SELECT COUNT(*) FROM delivery_message WHERE round_no = ? AND purpose = 'RESULT'"
-                + " AND state = 'UNKNOWN'",
-            Integer.class,
-            roundNo);
+    int unknown = unknownCount(roundNo);
     if (publicationChanged) {
       return new SlotResult(false, "EVALUATION_PENDING", failed, unknown, sent);
     }
@@ -204,6 +213,14 @@ public class ResultSlotRunner {
         Integer.class,
         roundNo,
         utc(slotAt));
+  }
+
+  private int unknownCount(int roundNo) {
+    return jdbc.queryForObject(
+        "SELECT COUNT(*) FROM delivery_message WHERE round_no = ? AND purpose = 'RESULT'"
+            + " AND state = 'UNKNOWN'",
+        Integer.class,
+        roundNo);
   }
 
   private static String cause(int budgetBlocked, int providerFailed, int sent) {

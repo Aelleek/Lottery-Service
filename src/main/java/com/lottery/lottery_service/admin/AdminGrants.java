@@ -19,8 +19,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 관리자 권한 부여·회수와 다중 요소 인증 초기화(C-33). 첫 ADMIN은 서버 관리 명령({@link #grantByCommand})으로, 그 뒤에는 ADMIN이 사유와
- * 함께 한다. 성공은 같은 트랜잭션에, 거부는 따로 감사 기록에 남긴다. 자기 자신의 역할 변경·권한 회수·인증 초기화는 받지 않는다(마지막 ADMIN이 스스로 잠기는 것을
- * 막는다). 그럴 때는 관리 명령을 쓴다.
+ * 함께 한다. 성공은 같은 트랜잭션에, 거부는 따로 감사 기록에 남긴다. 관리 명령의 거부는 감사에 남기지 않고 종료 코드와 서버 로그로만 남는다. 자기 자신의 역할 변경·권한
+ * 회수·인증 초기화는 받지 않는다(마지막 ADMIN이 스스로 잠기는 것을 막는다). 그럴 때는 관리 명령을 쓴다.
  */
 @Component
 public class AdminGrants {

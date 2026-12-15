@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -50,6 +52,61 @@ class DrawResponseParserTest {
     assertThat(draw.prize(1)).isEqualTo(new RankPrize(1, null, 0L));
     assertThat(draw.prize(2)).isEqualTo(new RankPrize(2, 143_934_100L, 1L));
     assertThat(draw.prize(3)).isEqualTo(new RankPrize(3, 5_140_500L, 28L));
+  }
+
+  @Test
+  @DisplayName("응답 전체 읽기는 든 회차를 모두 회차 순으로, 추첨일과 함께 읽는다")
+  void parsesWholeList() {
+    DrawResponseParser.Listing listing = DrawResponseParser.parseAll(ROUND_1);
+
+    assertThat(listing.invalidReason()).isNull();
+    assertThat(listing.draws())
+        .extracting(DrawResponseParser.ListedDraw::roundNo)
+        .containsExactly(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+    DrawResponseParser.ListedDraw first = listing.draws().get(0);
+    assertThat(first.drawDate()).isEqualTo(LocalDate.of(2002, 12, 7));
+    assertThat(((ParsedDraw.Valid) first.parsed()).draw().winning().main().key())
+        .isEqualTo(valid(1, ROUND_1).winning().main().key());
+    assertThat(DrawResponseParser.parseAll(ROUND_1249).draws())
+        .extracting(DrawResponseParser.ListedDraw::roundNo)
+        .containsExactly(1240, 1241, 1242, 1243, 1244, 1245, 1246, 1247, 1248, 1249);
+    assertThat(DrawResponseParser.parseAll(ROUND_1250).draws()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("응답 전체 읽기에서 겹친 회차는 실패, 틀린 추첨일은 빈 값, 틀린 항목은 그 회차만 실패다")
+  void wholeListKeepsItemFailuresSeparate() {
+    String bad = ITEM_1249.replace("\"tm6WnNo\":35", "\"tm6WnNo\":46").replace("1249", "1248");
+    String body =
+        "{\"data\":{\"list\":["
+            + ITEM_1249.replace("}", ",\"ltRflYmd\":\"20261131\"}")
+            + ","
+            + bad
+            + ","
+            + ITEM_1249.replace("1249", "1247")
+            + ","
+            + ITEM_1249.replace("1249", "1247")
+            + ",{\"ltEpsd\":\"x\"}]}}";
+
+    DrawResponseParser.Listing listing = DrawResponseParser.parseAll(body);
+
+    assertThat(listing.draws())
+        .extracting(DrawResponseParser.ListedDraw::roundNo)
+        .containsExactly(1247, 1248, 1249);
+    assertThat(listing.draws().get(0).parsed()).isEqualTo(new ParsedDraw.Invalid("ROUND"));
+    assertThat(listing.draws().get(1).parsed()).isEqualTo(new ParsedDraw.Invalid("NUMBERS"));
+    assertThat(listing.draws().get(2).parsed()).isInstanceOf(ParsedDraw.Valid.class);
+    assertThat(listing.draws().get(2).drawDate()).isNull();
+  }
+
+  @Test
+  @DisplayName("응답 전체 읽기도 JSON이 아니거나 모양이 틀리면 사유와 빈 목록이다")
+  void wholeListRejectsBadBody() {
+    assertThat(DrawResponseParser.parseAll("<html>"))
+        .isEqualTo(new DrawResponseParser.Listing(List.of(), "NOT_JSON"));
+    assertThat(DrawResponseParser.parseAll("{\"data\":{}}"))
+        .isEqualTo(new DrawResponseParser.Listing(List.of(), "SHAPE"));
+    assertThat(DrawResponseParser.parseAll(null).invalidReason()).isEqualTo("SIZE");
   }
 
   @Test

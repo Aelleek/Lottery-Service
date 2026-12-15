@@ -2225,6 +2225,7 @@ components:
             - EVALUATION_PENDING
             - PROVIDER_ERROR
             - BUDGET_EXHAUSTED
+            - DELIVERY_PAUSED
             - PARTIAL_FAILURE
           - type: 'null'
         failedCount:
