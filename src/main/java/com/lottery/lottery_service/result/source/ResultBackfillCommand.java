@@ -1,5 +1,7 @@
 package com.lottery.lottery_service.result.source;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
@@ -60,8 +62,20 @@ public class ResultBackfillCommand implements ApplicationRunner {
       return 2;
     }
     ResultBackfill.Report report = backfill.run(from, to);
+    List<ResultBackfill.Failure> stopped = new ArrayList<>();
     for (ResultBackfill.Failure failure : report.failures()) {
-      log.warn("result backfill skipped round={} reason={}", failure.roundNo(), failure.reason());
+      if ("STOPPED".equals(failure.reason())) {
+        stopped.add(failure);
+      } else {
+        log.warn("result backfill skipped round={} reason={}", failure.roundNo(), failure.reason());
+      }
+    }
+    if (!stopped.isEmpty()) {
+      log.warn(
+          "result backfill stopped before rounds {}-{} count={}",
+          stopped.get(0).roundNo(),
+          stopped.get(stopped.size() - 1).roundNo(),
+          stopped.size());
     }
     return report.clean() ? 0 : 1;
   }

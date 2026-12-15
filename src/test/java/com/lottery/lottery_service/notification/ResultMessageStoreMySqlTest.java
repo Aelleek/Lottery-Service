@@ -1306,6 +1306,7 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
     slotJob("g", "CANCELED", "2026-11-15T03:30:00Z", false, false, null, null);
     slotJob("h", "DEAD", "2026-11-14T15:00:00Z", false, false, "LEASE_EXPIRED", null);
     slotJob("i", "DEAD", "2026-11-14T15:30:00Z", false, false, "DataAccessException", null);
+    slotJob("j", "SUCCEEDED", "2026-11-14T16:00:00Z", false, false, "DELIVERY_PAUSED", 4);
     Instant published =
         jdbc.queryForObject("SELECT published_at FROM draw_result", LocalDateTime.class)
             .toInstant(ZoneOffset.UTC);
@@ -1326,7 +1327,8 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
             tuple("RUNNING", null, 3, false),
             tuple("RUNNING", null, 0, false),
             tuple("FAILED", null, 0, false),
-            tuple("FAILED", null, 0, false));
+            tuple("FAILED", null, 0, false),
+            tuple("FAILED", "DELIVERY_PAUSED", 4, false));
     assertThat(status.autoDispatchClosed()).isFalse();
     assertThat(status.manualDispatchUntil())
         .isEqualTo(published.plus(NotificationPlanCloser.RESEND_WINDOW));

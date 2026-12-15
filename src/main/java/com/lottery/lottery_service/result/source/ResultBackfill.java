@@ -31,7 +31,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class ResultBackfill {
 
-  /** 이만큼 연달아 받을 수 있는 회차가 하나도 없으면 멈춘다. */
+  /**
+   * 이만큼 연달아 호출해도 넣은 회차가 하나도 없으면(미발표, 응답 오류, 처리 실패 모두) 남은 회차를 STOPPED로 두고 멈춘다. 결과 API가 계속 실패할 때 더
+   * 부르지 않으려는 것이다.
+   */
   static final int MAX_EMPTY_CALLS = 5;
 
   private static final LocalTime SALES_OPEN = LocalTime.of(6, 0);
