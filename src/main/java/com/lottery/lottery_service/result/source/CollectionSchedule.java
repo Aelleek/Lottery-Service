@@ -6,8 +6,8 @@ import java.time.Instant;
 import java.time.LocalTime;
 
 /**
- * 결과 수집 시도 시각(07 1절). 추첨 10분 뒤부터 5분 간격으로, 추첨 다음 날 서울 12:00 이후로는 1시간 간격으로 게시될 때까지 시도한다. 주기는 초기
- * 설정값이다.
+ * 결과 수집 시도 시각(07 1절). 추첨 10분 뒤부터 5분 간격으로, 추첨 다음 날 서울 12:00 이후로는 1시간 간격으로 게시될 때까지 시도한다. 게시 뒤 다시 읽는
+ * 간격은 {@link #LONG_INTERVAL}이다({@link ResultCollectJobHandler}). 주기는 초기 설정값이다.
  */
 public final class CollectionSchedule {
 

@@ -113,6 +113,8 @@ CI는 바뀐 파일에만 Checkstyle과 PMD를 적용하고, 위반이 있으면
 | `--lottery.secrets.reencrypt.ring=contact\|admin-mfa` | 키를 바꾼 뒤 남은 암호문을 현재 키로 다시 암호화 |
 | `--lottery.restore.replay-journal=true` | 백업 복원 뒤 삭제 기록 재적용 |
 | `--lottery.incident.revoke-sessions=true` | 보안 사고 때 모든 회원 세션 회수 |
+| `--lottery.result.backfill=1-1249` | 과거 회차 결과를 결과 API에서 받아 게시(회차 일정 행이 없으면 만듦). 종료 코드 0 모두 넣음, 1 넣지 못했거나 격리된 회차 있음, 2 범위 오류 |
+| `--lottery.result.reject-quarantined=<결과 ID>` | 승인하지 않을 격리 결과를 기각(지움). 종료 코드 0 기각, 1 격리된 결과가 아님, 2 ID 형식 오류 |
 
 ## License
 
