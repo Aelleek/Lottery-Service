@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.lottery.lottery_service.account.AccountStore;
 import com.lottery.lottery_service.auth.MemberPrincipal;
 import com.lottery.lottery_service.auth.OAuthProvider;
+import com.lottery.lottery_service.notification.DeliveryPause;
 import com.lottery.lottery_service.notification.SendOutcome;
 import com.lottery.lottery_service.notification.verify.VerificationMessageStore;
 import com.lottery.lottery_service.notification.verify.VerificationSender;
@@ -75,6 +76,20 @@ class VerificationIssueWebMySqlTest extends MySqlContainerSupport {
     }
   }
 
+  /** 테스트마다 켜고 끄는 발송 멈춤. */
+  static final class TogglePause extends DeliveryPause {
+    volatile boolean on;
+
+    TogglePause() {
+      super(false);
+    }
+
+    @Override
+    public boolean paused() {
+      return on;
+    }
+  }
+
   @TestConfiguration
   static class Senders {
     @Bean
@@ -82,11 +97,18 @@ class VerificationIssueWebMySqlTest extends MySqlContainerSupport {
     FakeSender fakeSender() {
       return new FakeSender();
     }
+
+    @Bean
+    @Primary
+    TogglePause togglePause() {
+      return new TogglePause();
+    }
   }
 
   @Autowired private MockMvc mvc;
   @Autowired private AccountStore accounts;
   @Autowired private FakeSender sender;
+  @Autowired private TogglePause pause;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ObjectMapper json;
 
@@ -111,7 +133,34 @@ class VerificationIssueWebMySqlTest extends MySqlContainerSupport {
     sender.codes.clear();
     sender.next.set(new SendOutcome.Accepted("M-1"));
     sender.during.set(() -> {});
+    pause.on = false;
     jdbc.update("UPDATE message_budget SET limit_units = 300000");
+  }
+
+  @Test
+  @DisplayName("사고 대응으로 발송을 멈추면 인증 코드 요청은 503이고 발송기를 부르지 않으며 인증 요청·메시지 행을 만들지 않는다(07 7절 2번)")
+  void pausedDeliveryDoesNotSend() throws Exception {
+    Client mine = client("issue-paused");
+    pause.on = true;
+
+    mine.request("+821012340000", "0", UUID.randomUUID(), mine.token("REQUEST_VERIFICATION"))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(jsonPath("$.code").value("TEMPORARILY_UNAVAILABLE"))
+        .andExpect(jsonPath("$.retryable").value(true));
+
+    assertThat(sender.codes).isEmpty();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM delivery_message WHERE member_id = ?",
+                Long.class,
+                mine.member.memberId()))
+        .isZero();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM verification_challenge WHERE member_id = ?",
+                Long.class,
+                mine.member.memberId()))
+        .isZero();
   }
 
   @Test
