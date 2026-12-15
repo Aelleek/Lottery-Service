@@ -1367,8 +1367,8 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("이미 게시된 회차의 수집 job은 수집하지 않고 다음 시도도 등록하지 않는다")
-  void collectJobSkipsPublishedRound() {
+  @DisplayName("게시된 회차도 추첨 뒤 7일까지는 1시간 간격으로 다시 읽고, 7일이 지나면 읽지도 등록하지도 않는다(07 1절)")
+  void collectJobFollowsUpPublishedRound() {
     jdbc.update("DELETE FROM job");
     DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
     JobStore jobs = new JobStore(jdbc, tm, clock, new JobProperties(null, null));
@@ -1387,20 +1387,32 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
             jdbc,
             tm,
             clock);
+    JobRunner runner = new JobRunner(jobs, List.of(handler), tm, clock);
 
     assertThat(handler.plan(ROUND, drawAt)).isTrue();
-    assertThat(new JobRunner(jobs, List.of(handler), tm, clock).runOnce())
-        .contains(JobState.SUCCEEDED);
-    assertThat(fetched).isEmpty();
+    assertThat(runner.runOnce()).contains(JobState.SUCCEEDED);
+    assertThat(fetched).containsExactly(ROUND);
     assertThat(
             jdbc.queryForObject(
-                "SELECT COUNT(*) FROM job WHERE job_type = 'RESULT_COLLECT' AND state = 'READY'",
+                "SELECT COUNT(*) FROM job WHERE job_type = 'RESULT_COLLECT' AND state = 'READY'"
+                    + " AND available_at = '2026-11-14 12:45:00' AND last_error_code IS NULL",
+                Long.class))
+        .isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM job WHERE job_type = 'RESULT_COLLECT'"
+                    + " AND last_error_code IS NOT NULL",
                 Long.class))
         .isZero();
+
+    clock.set(drawAt.plus(ResultCollectJobHandler.FOLLOW_UP));
+    assertThat(runner.runOnce()).contains(JobState.SUCCEEDED);
+    assertThat(fetched).containsExactly(ROUND);
+    assertThat(readyCollectJobs()).isZero();
   }
 
   @Test
-  @DisplayName("직접 등록한 게시본은 결과 API가 확인하거나 격리할 때까지 계속 수집하고, 격리되면 멈춘다(05 6절 직접 등록 5번)")
+  @DisplayName("직접 등록한 게시본은 결과 API가 확인하거나 격리할 때까지 계속 수집하고, 추첨 뒤 7일이 지나 확인·격리되면 멈춘다(05 6절 직접 등록 5번)")
   void collectJobContinuesAfterManualEntry() {
     jdbc.update("DELETE FROM job");
     DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
@@ -1434,7 +1446,7 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
     jdbc.update(
         "UPDATE draw_result d JOIN lotto_round r ON r.published_result_id = d.id"
             + " SET d.api_confirmed_at = NOW(6)");
-    clock.set(drawAt.plusSeconds(900));
+    clock.set(drawAt.plus(ResultCollectJobHandler.FOLLOW_UP).plusSeconds(900));
     assertThat(runner.runOnce()).contains(JobState.SUCCEEDED);
     assertThat(fetched).containsExactly(ROUND);
     assertThat(readyCollectJobs()).isZero();
@@ -1442,7 +1454,7 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
     jdbc.update(
         "UPDATE draw_result d JOIN lotto_round r ON r.published_result_id = d.id"
             + " SET d.api_confirmed_at = NULL");
-    clock.set(drawAt.plusSeconds(1200));
+    clock.set(drawAt.plus(ResultCollectJobHandler.FOLLOW_UP).plusSeconds(1200));
     assertThat(handler.plan(ROUND, drawAt.plusSeconds(600))).isTrue();
     assertThat(runner.runOnce()).contains(JobState.SUCCEEDED);
     assertThat(fetched).containsExactly(ROUND, ROUND);
@@ -1454,7 +1466,7 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
         ROUND,
         new byte[32],
         new byte[32]);
-    clock.set(drawAt.plusSeconds(3600));
+    clock.set(drawAt.plus(ResultCollectJobHandler.FOLLOW_UP).plusSeconds(4800));
     assertThat(runner.runOnce()).contains(JobState.SUCCEEDED);
     assertThat(fetched).containsExactly(ROUND, ROUND);
     assertThat(readyCollectJobs()).isZero();
