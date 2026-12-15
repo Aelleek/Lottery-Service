@@ -587,7 +587,8 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
                 id -> new SendOutcome.Accepted("M-" + id),
                 new JobStore(jdbc, tm, clock, new JobProperties(null, null)),
                 tm,
-                clock)
+                clock,
+                new DeliveryPause(false))
             .run(ROUND, slot(true, false));
 
     assertThat(result.failed()).isEqualTo(1);
@@ -667,6 +668,73 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
                     + " WHERE job_type = 'OPERATOR_ALERT'",
                 String.class))
         .isEqualTo("PROVIDER_ERROR");
+  }
+
+  @Test
+  @DisplayName(
+      "발송을 멈추면 슬롯은 제공자를 부르지 않고 DELIVERY_PAUSED로 실패하며, 마지막 슬롯이면 남은 메시지를 HALTED로 둔다(07 7절 2번)")
+  void pausedSlotsDoNotCallProvider() {
+    List<Long> called = new ArrayList<>();
+    MessageSender sender =
+        id -> {
+          called.add(id);
+          return new SendOutcome.Accepted("M");
+        };
+
+    SlotResult first = runner(sender, true).run(ROUND, slot(true, false));
+
+    assertThat(called).isEmpty();
+    assertThat(first.success()).isFalse();
+    assertThat(first.cause()).isEqualTo("DELIVERY_PAUSED");
+    assertThat(first.failed()).isPositive();
+    assertThat(state(thirdMember)).isEqualTo("PENDING");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT JSON_UNQUOTE(JSON_EXTRACT(payload, '$.cause')) FROM job"
+                    + " WHERE job_type = 'OPERATOR_ALERT'",
+                String.class))
+        .isEqualTo("DELIVERY_PAUSED");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM delivery_message WHERE purpose = 'RESULT'"
+                    + " AND (attempt_count > 0 OR last_attempt_at IS NOT NULL)",
+                Long.class))
+        .isZero();
+
+    runner(sender, true).run(ROUND, slot(true, true));
+
+    assertThat(called).isEmpty();
+    assertThat(state(thirdMember)).isEqualTo("HALTED");
+  }
+
+  @Test
+  @DisplayName("발송을 멈춘 동안 수동 다시 보내기는 일시 오류로 거절하고 HALTED를 바꾸지 않는다(07 7절 2번)")
+  void pausedResendIsRejected() {
+    runner(id -> new SendOutcome.Accepted("M"), true).run(ROUND, slot(true, true));
+    List<Long> called = new ArrayList<>();
+    ManualResendService resend =
+        new ManualResendService(
+            jdbc,
+            runner(
+                id -> {
+                  called.add(id);
+                  return new SendOutcome.Accepted("M");
+                },
+                true),
+            new JobStore(
+                jdbc,
+                new DataSourceTransactionManager(dataSource),
+                clock,
+                new JobProperties(null, null)),
+            new DataSourceTransactionManager(dataSource),
+            clock);
+
+    assertThatThrownBy(() -> resend.resend(ROUND, AdminRole.OPERATOR))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getCode()).isEqualTo(ErrorCode.TEMPORARILY_UNAVAILABLE));
+    assertThat(called).isEmpty();
+    assertThat(state(thirdMember)).isEqualTo("HALTED");
   }
 
   @Test
@@ -1922,7 +1990,8 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
                 clock,
                 new JobProperties(null, null)),
             flaky,
-            clock);
+            clock,
+            new DeliveryPause(false));
 
     SlotResult result = retrying.run(ROUND, new ResultSlot(clock.instant(), false, false));
 
@@ -1935,6 +2004,10 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
   }
 
   private ResultSlotRunner runner(MessageSender sender) {
+    return runner(sender, false);
+  }
+
+  private ResultSlotRunner runner(MessageSender sender, boolean paused) {
     DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
     return new ResultSlotRunner(
         jdbc,
@@ -1942,7 +2015,8 @@ class ResultMessageStoreMySqlTest extends MySqlContainerSupport {
         sender,
         new JobStore(jdbc, tm, clock, new JobProperties(null, null)),
         tm,
-        clock);
+        clock,
+        new DeliveryPause(paused));
   }
 
   private ResultSlot slot(boolean alert, boolean last) {

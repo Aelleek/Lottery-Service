@@ -33,6 +33,7 @@ public class RoundNotificationStatusQuery {
           "EVALUATION_PENDING",
           "PROVIDER_ERROR",
           "BUDGET_EXHAUSTED",
+          "DELIVERY_PAUSED",
           "PARTIAL_FAILURE");
   private static final List<String> STATES =
       List.of(

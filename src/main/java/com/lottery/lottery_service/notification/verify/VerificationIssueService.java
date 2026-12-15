@@ -11,6 +11,7 @@ import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.common.error.ErrorDetails;
 import com.lottery.lottery_service.common.secret.SecretKeys;
+import com.lottery.lottery_service.notification.DeliveryPause;
 import com.lottery.lottery_service.notification.SendOutcome;
 import com.lottery.lottery_service.recommendation.CommandInProgressException;
 import java.nio.ByteBuffer;
@@ -55,6 +56,7 @@ public class VerificationIssueService {
   private final JdbcTemplate jdbc;
   private final TransactionTemplate tx;
   private final Clock clock;
+  private final DeliveryPause pause;
 
   /** 서비스를 만든다. */
   public VerificationIssueService(
@@ -66,7 +68,9 @@ public class VerificationIssueService {
       SecretKeys secrets,
       JdbcTemplate jdbc,
       PlatformTransactionManager transactionManager,
-      Clock clock) {
+      Clock clock,
+      DeliveryPause pause) {
+    this.pause = pause;
     this.tokens = tokens;
     this.operations = operations;
     this.verifications = verifications;
@@ -85,8 +89,8 @@ public class VerificationIssueService {
    * @param expectedContactVersion 화면이 본 연락처 버전
    * @param reauthenticatedAt 세션의 마지막 재인증 시각. 연락처 변경은 최근 5분 재인증이 필요하다(02 7.2절)
    * @throws BusinessException 재인증이 없거나 5분이 지났으면 {@code REAUTH_REQUIRED}, 연락처 버전이 다르면 {@code
-   *     CONTACT_CHANGED}, 간격 전이거나 하루 상한이면 {@code RATE_LIMITED}, 예산이 모자라거나 제공자가 받지 않았으면 {@code
-   *     TEMPORARILY_UNAVAILABLE}
+   *     CONTACT_CHANGED}, 간격 전이거나 하루 상한이면 {@code RATE_LIMITED}, 예산이 모자라거나 제공자가 받지 않았거나 사고 대응으로 발송을
+   *     멈췄으면 {@code TEMPORARILY_UNAVAILABLE}
    */
   public Requested request(
       long memberId,
@@ -196,6 +200,10 @@ public class VerificationIssueService {
 
   private Prepared prepare(
       long memberId, String phone, long expectedContactVersion, CommandStart.Started started) {
+    if (pause.paused()) {
+      throw new BusinessException(
+          ErrorCode.TEMPORARILY_UNAVAILABLE, "지금은 인증 코드를 보낼 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
+    }
     if (lockedContactVersion(memberId) != expectedContactVersion) {
       throw new BusinessException(ErrorCode.CONTACT_CHANGED, "연락처가 바뀌었습니다. 다시 확인해 주세요.");
     }
