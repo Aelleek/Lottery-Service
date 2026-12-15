@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
@@ -67,6 +68,24 @@ class DhlotteryDrawSourceTest {
         .isEqualTo("02 11 16 25 34 35");
     body.set(DrawResponseParserTest.ROUND_1250);
     assertThat(source.fetch(1250)).isInstanceOf(ParsedDraw.NotAnnounced.class);
+  }
+
+  @Test
+  @DisplayName("주변 회차 읽기는 같은 주소로 불러 응답의 회차를 모두 주고, HTTP 오류·크기 초과는 사유와 빈 목록이다")
+  void fetchAroundListsRounds() {
+    body.set(DrawResponseParserTest.ROUND_1249);
+    DrawResponseParser.Listing listing = source.fetchAround(1245);
+
+    assertThat(requested.get())
+        .isEqualTo("/lt645/selectPstLt645InfoNew.do?srchDir=center&srchLtEpsd=1245");
+    assertThat(listing.invalidReason()).isNull();
+    assertThat(listing.draws()).hasSize(10);
+    status.set(500);
+    assertThat(source.fetchAround(1245))
+        .isEqualTo(new DrawResponseParser.Listing(List.of(), "HTTP_500"));
+    status.set(200);
+    body.set("x".repeat(DrawResponseParser.MAX_BYTES + 100));
+    assertThat(source.fetchAround(1245).invalidReason()).isEqualTo("SIZE");
   }
 
   @Test
