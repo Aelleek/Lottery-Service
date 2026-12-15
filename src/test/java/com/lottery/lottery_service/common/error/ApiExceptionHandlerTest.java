@@ -24,6 +24,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -159,7 +161,7 @@ class ApiExceptionHandlerTest {
   }
 
   @Test
-  @DisplayName("재시도 시각이 없는 503은 Retry-After 없이 빈 details로 답한다")
+  @DisplayName("재시도 시각이 없는 503은 빈 details와 종류별 기본 Retry-After로 답한다(06 1절)")
   void serviceUnavailableWithoutRetryAt() throws Exception {
     mockMvc
         .perform(get("/probe/unavailable"))
@@ -167,6 +169,32 @@ class ApiExceptionHandlerTest {
         .andExpect(jsonPath("$.code").value("TEMPORARILY_UNAVAILABLE"))
         .andExpect(jsonPath("$.details").isMap())
         .andExpect(jsonPath("$.details.retryAt").doesNotExist())
+        .andExpect(header().string("Retry-After", "5"));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "GENERATION_TIMEOUT, 2",
+    "SCHEDULE_UNAVAILABLE, 60",
+    "TEMPORARILY_UNAVAILABLE, 5",
+    "GENERATION_BUSY, 5",
+    "RATE_LIMITED, 5"
+  })
+  @DisplayName("다시 시도할 수 있는 429·503은 시각을 몰라도 종류별 기본 Retry-After를 준다")
+  void defaultRetryAfter(String code, String seconds) throws Exception {
+    mockMvc
+        .perform(get("/probe/business").param("code", code))
+        .andExpect(jsonPath("$.retryable").value(true))
+        .andExpect(header().string("Retry-After", seconds));
+  }
+
+  @Test
+  @DisplayName("다시 시도할 수 없는 429(인증 코드 시도 초과)에는 Retry-After를 주지 않는다")
+  void noRetryAfterWhenNotRetryable() throws Exception {
+    mockMvc
+        .perform(get("/probe/business").param("code", "ATTEMPTS_EXCEEDED"))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(jsonPath("$.retryable").value(false))
         .andExpect(header().doesNotExist("Retry-After"));
   }
 

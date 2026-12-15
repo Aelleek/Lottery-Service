@@ -32,8 +32,8 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /**
- * 업무 예외와 입력 오류를 openapi {@code Error} 형식으로 바꾼다. 429와 503에 재시도 시각이 있으면 {@code Retry-After}를 붙인다. 요청의
- * {@code Accept}와 상관없이 JSON으로 답한다.
+ * 업무 예외와 입력 오류를 openapi {@code Error} 형식으로 바꾼다. 다시 시도할 수 있는 429와 503에는 {@code Retry-After}를 붙인다(시각을
+ * 모르면 종류별 기본값). 요청의 {@code Accept}와 상관없이 JSON으로 답한다.
  *
  * <p>그 밖의 예외는 상태가 정해진 4xx면 그 상태로, 나머지는 500 {@code INTERNAL_ERROR}로 답한다. 인증·인가 예외는 Spring Security가
  * 처리하도록 다시 던진다.
@@ -235,13 +235,27 @@ public class ApiExceptionHandler {
         new ErrorResponse(code, message, retryable, RequestIdFilter.requestIdOf(request), details);
     ResponseEntity.BodyBuilder builder =
         ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON);
-    if ((status.value() == HttpStatus.TOO_MANY_REQUESTS.value()
-            || status.value() == HttpStatus.SERVICE_UNAVAILABLE.value())
-        && details != null
-        && details.retryAt() != null) {
-      builder.header(HttpHeaders.RETRY_AFTER, Long.toString(secondsUntil(details.retryAt())));
+    if (status.value() == HttpStatus.TOO_MANY_REQUESTS.value()
+        || status.value() == HttpStatus.SERVICE_UNAVAILABLE.value()) {
+      if (details != null && details.retryAt() != null) {
+        builder.header(HttpHeaders.RETRY_AFTER, Long.toString(secondsUntil(details.retryAt())));
+      } else if (retryable) {
+        builder.header(HttpHeaders.RETRY_AFTER, Long.toString(defaultRetryAfter(code)));
+      }
     }
     return builder.body(body);
+  }
+
+  /**
+   * 다시 시도할 시각을 모르는 429·503의 기본 {@code Retry-After} 초(06 1절). 계산 지연 2초, 일정 미확인 60초, 그 밖의 일시 오류와 관리자
+   * 명령 처리 중은 5초다. 초기 설정값이다.
+   */
+  static long defaultRetryAfter(ErrorCode code) {
+    return switch (code) {
+      case GENERATION_TIMEOUT -> 2;
+      case SCHEDULE_UNAVAILABLE -> 60;
+      default -> 5;
+    };
   }
 
   /** 405의 Allow, 415의 Accept처럼 Spring이 그 4xx에 붙인 프로토콜 헤더만 옮긴다. */

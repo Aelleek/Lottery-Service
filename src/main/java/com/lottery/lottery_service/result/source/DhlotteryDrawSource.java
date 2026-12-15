@@ -6,6 +6,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -37,23 +38,40 @@ public class DhlotteryDrawSource implements DrawSource {
 
   @Override
   public ParsedDraw fetch(int roundNo) {
+    Body body = get(roundNo);
+    return body.invalidReason() != null
+        ? new ParsedDraw.Invalid(body.invalidReason())
+        : DrawResponseParser.parse(roundNo, body.text());
+  }
+
+  @Override
+  public DrawResponseParser.Listing fetchAround(int roundNo) {
+    Body body = get(roundNo);
+    return body.invalidReason() != null
+        ? new DrawResponseParser.Listing(List.of(), body.invalidReason())
+        : DrawResponseParser.parseAll(body.text());
+  }
+
+  private Body get(int roundNo) {
     try {
       HttpRequest request =
           HttpRequest.newBuilder(URI.create(baseUrl + roundNo)).timeout(TIMEOUT).GET().build();
       BoundedHttp.Response response =
           BoundedHttp.send(http, request, DrawResponseParser.MAX_BYTES, TIMEOUT);
       if (response.status() != 200) {
-        return new ParsedDraw.Invalid("HTTP_" + response.status());
+        return new Body(null, "HTTP_" + response.status());
       }
-      return DrawResponseParser.parse(roundNo, new String(response.body(), StandardCharsets.UTF_8));
+      return new Body(new String(response.body(), StandardCharsets.UTF_8), null);
     } catch (BoundedHttp.TooLargeException e) {
-      return new ParsedDraw.Invalid("SIZE");
+      return new Body(null, "SIZE");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      return new ParsedDraw.Invalid("INTERRUPTED");
+      return new Body(null, "INTERRUPTED");
     } catch (Exception e) {
       log.warn("result api failed round={} error={}", roundNo, e.getClass().getSimpleName());
-      return new ParsedDraw.Invalid("NETWORK");
+      return new Body(null, "NETWORK");
     }
   }
+
+  private record Body(String text, String invalidReason) {}
 }
