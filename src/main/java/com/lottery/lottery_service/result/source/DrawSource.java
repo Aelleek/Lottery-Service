@@ -1,5 +1,7 @@
 package com.lottery.lottery_service.result.source;
 
+import java.util.List;
+
 /** 결과 원천. 운영에서는 동행복권 결과 API, 테스트에서는 대역이다. */
 public interface DrawSource {
 
@@ -9,4 +11,14 @@ public interface DrawSource {
    * @param roundNo 회차
    */
   ParsedDraw fetch(int roundNo);
+
+  /**
+   * 요청 회차 주변 회차를 한 번에 읽는다(과거 회차 채우기용). 기본 구현은 요청 회차 하나만 읽고 추첨일은 모른다.
+   *
+   * @param roundNo 기준 회차
+   */
+  default DrawResponseParser.Listing fetchAround(int roundNo) {
+    return new DrawResponseParser.Listing(
+        List.of(new DrawResponseParser.ListedDraw(roundNo, null, fetch(roundNo))), null);
+  }
 }

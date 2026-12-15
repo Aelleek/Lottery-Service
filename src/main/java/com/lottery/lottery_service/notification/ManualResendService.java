@@ -51,7 +51,7 @@ public class ManualResendService {
    *
    * @param actor 실행한 관리자의 역할
    * @throws BusinessException 결과가 게시되지 않았거나, 기한이 지났거나, 알림 계획을 이미 닫았으면(05 8.7절) {@code
-   *     DISPATCH_WINDOW_CLOSED}
+   *     DISPATCH_WINDOW_CLOSED}, 사고 대응으로 발송을 멈췄으면 {@code TEMPORARILY_UNAVAILABLE}
    */
   public SlotResult resend(int roundNo, AdminRole actor) {
     return resend(roundNo, actor, () -> {});
@@ -63,6 +63,9 @@ public class ManualResendService {
    * 보내지는 않고, 다음 다시 보내기나 계획 완료가 처리한다.
    */
   public SlotResult resend(int roundNo, AdminRole actor, Runnable beforeEach) {
+    if (runner.deliveryPaused()) {
+      throw new BusinessException(ErrorCode.TEMPORARILY_UNAVAILABLE, "발송을 멈춘 동안에는 다시 보낼 수 없습니다.");
+    }
     Instant now = clock.instant();
     Boolean pending =
         tx.execute(
