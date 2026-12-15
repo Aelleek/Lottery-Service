@@ -29,6 +29,9 @@ class ServerCommandEnvironmentTest {
     assertThat(apply(Map.of("lottery.result.backfill", "1-1249")))
         .containsEntry("web", "none")
         .containsEntry("worker", "false");
+    assertThat(apply(Map.of("lottery.result.reject-quarantined", "x")))
+        .containsEntry("web", "none")
+        .containsEntry("worker", "false");
     assertThat(apply(Map.of("lottery.secrets.reencrypt.ring", "contact")))
         .containsEntry("web", "none")
         .containsEntry("worker", "false");

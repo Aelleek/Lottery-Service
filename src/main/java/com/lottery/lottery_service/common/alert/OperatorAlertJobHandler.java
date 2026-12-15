@@ -133,6 +133,9 @@ public class OperatorAlertJobHandler implements JobHandler {
           + ", 남은 "
           + won(Math.max(0, payload.path("limit").asLong() - payload.path("used").asLong()))
           + ". 월 예산의 80%에 닿았습니다.";
+      case "RESULT_QUARANTINE_REJECTED" -> "[격리 기각] "
+          + payload.path("roundNo").asInt()
+          + "회 격리 결과를 관리 명령으로 기각했습니다.";
       case "RESULT_MANUAL_REGISTERED" -> "[결과 직접 등록] "
           + payload.path("roundNo").asInt()
           + "회 결과를 ADMIN이 직접 등록해 게시했습니다.";

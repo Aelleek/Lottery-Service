@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -217,6 +218,49 @@ class ResultPublisherMySqlTest extends MySqlContainerSupport {
     assertThat(cleanupHeld()).isTrue();
     publisher.approve(quarantined.get(1), 2);
     assertThat(cleanupHeld()).isFalse();
+  }
+
+  @Test
+  @DisplayName("격리 기각은 그 격리 결과와 금액 행을 지우고, 남은 격리가 없을 때만 정리 보류를 풀며, 게시본과 게시 버전은 그대로다(07 7절)")
+  void rejectQuarantined() {
+    publisher.receive(draw(WIN, 1_000L));
+    publisher.receive(draw(OTHER, null));
+    publisher.receive(
+        draw(new WinningNumbers(LottoNumbers.of(3, 11, 19, 27, 36, 44), LottoNumber.of(8)), null));
+    List<UUID> quarantined =
+        jdbc
+            .queryForList(
+                "SELECT BIN_TO_UUID(public_id) FROM draw_result WHERE state = 'QUARANTINED'"
+                    + " ORDER BY id",
+                String.class)
+            .stream()
+            .map(UUID::fromString)
+            .toList();
+    Map<String, Object> before = round();
+    jdbc.update("DELETE FROM job");
+
+    assertThat(publisher.rejectQuarantined(quarantined.get(0))).isEqualTo(ROUND);
+    assertThat(count("draw_result WHERE state = 'QUARANTINED'")).isEqualTo(1);
+    assertThat(cleanupHeld()).isTrue();
+    assertThat(publisher.rejectQuarantined(quarantined.get(1))).isEqualTo(ROUND);
+
+    assertThat(cleanupHeld()).isFalse();
+    assertThat(round()).isEqualTo(before);
+    assertThat(count("draw_result")).isEqualTo(1);
+    assertThat(count("draw_prize")).isEqualTo(5);
+    assertThat(prizes()).startsWith("1:1000");
+    assertThat(
+            jdbc.queryForList(
+                "SELECT CAST(payload AS CHAR) FROM job WHERE job_type = 'OPERATOR_ALERT'",
+                String.class))
+        .hasSize(2)
+        .allMatch(p -> p.contains("RESULT_QUARANTINE_REJECTED") && p.contains("" + ROUND));
+    assertCode(() -> publisher.rejectQuarantined(quarantined.get(0)), ErrorCode.NOT_FOUND);
+    UUID published =
+        UUID.fromString(
+            jdbc.queryForObject("SELECT BIN_TO_UUID(public_id) FROM draw_result", String.class));
+    assertCode(() -> publisher.rejectQuarantined(published), ErrorCode.NOT_FOUND);
+    assertThat(count("draw_result")).isEqualTo(1);
   }
 
   @Test

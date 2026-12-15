@@ -209,12 +209,54 @@ public class ResultPublisher {
               now(),
               resultId);
           publish(roundNo, resultId, previous);
-          jdbc.update(
-              "UPDATE lotto_round SET cleanup_held = FALSE WHERE round_no = ? AND NOT EXISTS"
-                  + " (SELECT 1 FROM draw_result WHERE round_no = ? AND state = 'QUARANTINED')",
-              roundNo,
-              roundNo);
+          releaseCleanupHold(roundNo);
         });
+  }
+
+  /**
+   * 승인하지 않을 격리 결과를 지운다(서버 관리 명령 전용, 07 7절). 결과 API가 잠깐 틀린 값을 줬다가 다시 맞는 값을 줄 때처럼, 게시본으로 바꿀 이유가 없는
+   * 격리를 끝낸다. 남은 격리가 없으면 정리 보류를 푼다. 같은 트랜잭션에 운영자 알림 job을 등록한다.
+   *
+   * @param publicId 격리 결과의 외부 ID
+   * @return 회차
+   * @throws BusinessException 격리된 결과가 아니면 {@code NOT_FOUND}
+   */
+  public int rejectQuarantined(UUID publicId) {
+    return tx.execute(
+        status -> {
+          List<Map<String, Object>> rows =
+              jdbc.queryForList(
+                  "SELECT id, round_no FROM draw_result WHERE public_id = ?"
+                      + " AND state = 'QUARANTINED'",
+                  (Object) bytes(publicId));
+          if (rows.isEmpty()) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "요청한 내용을 찾을 수 없습니다.");
+          }
+          long id = ((Number) rows.get(0).get("id")).longValue();
+          int roundNo = ((Number) rows.get(0).get("round_no")).intValue();
+          lockRound(roundNo);
+          jdbc.update("DELETE FROM draw_prize WHERE result_id = ?", id);
+          int deleted =
+              jdbc.update("DELETE FROM draw_result WHERE id = ? AND state = 'QUARANTINED'", id);
+          if (deleted == 0) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "요청한 내용을 찾을 수 없습니다.");
+          }
+          releaseCleanupHold(roundNo);
+          jobs.enqueue(
+              JobStore.OPERATOR_ALERT,
+              "result-rejected:" + id,
+              "{\"kind\":\"RESULT_QUARANTINE_REJECTED\",\"roundNo\":" + roundNo + "}",
+              clock.instant());
+          return roundNo;
+        });
+  }
+
+  private void releaseCleanupHold(int roundNo) {
+    jdbc.update(
+        "UPDATE lotto_round SET cleanup_held = FALSE WHERE round_no = ? AND NOT EXISTS"
+            + " (SELECT 1 FROM draw_result WHERE round_no = ? AND state = 'QUARANTINED')",
+        roundNo,
+        roundNo);
   }
 
   private void publish(int roundNo, long resultId, Long previous) {
