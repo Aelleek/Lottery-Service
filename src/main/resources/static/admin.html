@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>관리자</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="/js/api.js" defer></script>
+  <script src="/js/admin.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">로또 번호 기록</a>
+    <nav class="menu" aria-label="메뉴">
+      <a href="/admin.html" aria-current="page">관리자</a>
+    </nav>
+    <div id="account"></div>
+  </header>
+  <main>
+    <section id="auth" class="card">
+      <h1>관리자 인증</h1>
+      <p class="muted">인증 앱의 6자리 코드나 복구 코드를 넣으세요. 관리자 세션은 8시간, 30분 동안 쓰지 않으면 끝납니다.</p>
+      <form id="auth-form" class="row">
+        <label>코드 <input id="code" type="text" autocomplete="one-time-code" required></label>
+        <button type="submit">인증</button>
+      </form>
+      <div id="auth-result" class="hidden"></div>
+    </section>
+    <section class="card">
+      <h2>회차 결과</h2>
+      <form id="round-form" class="row">
+        <label>회차 <input id="round" type="number" min="1" inputmode="numeric" required></label>
+        <button type="submit" class="secondary">불러오기</button>
+      </form>
+      <div id="results-error" class="hidden"></div>
+      <p id="version-info" class="muted"></p>
+      <ul id="results" class="plain"></ul>
+    </section>
+    <section class="card">
+      <h2>결과 직접 등록</h2>
+      <p class="muted">결과 API가 회차 결과를 주지 않을 때만 씁니다. 공식 발표를 보고 두 번 넣어 같을 때만 등록합니다. 최근 5분 안에 다시 로그인해야 합니다.</p>
+      <form id="manual-form">
+        <div class="row"><label>당첨 번호 6개 <input id="manual-numbers-1" type="text" inputmode="numeric" required></label>
+          <label>보너스 <input id="manual-bonus-1" type="number" min="1" max="45" required></label></div>
+        <div class="row"><label>한 번 더 <input id="manual-numbers-2" type="text" inputmode="numeric" required></label>
+          <label>보너스 <input id="manual-bonus-2" type="number" min="1" max="45" required></label></div>
+        <div class="row"><label>사유 <input id="manual-reason" type="text" maxlength="500" required></label></div>
+        <div class="row">
+          <a class="button secondary" href="/oauth2/authorization/google?reauth=true">다시 로그인</a>
+          <button type="submit">등록</button>
+        </div>
+      </form>
+      <div id="manual-result" class="hidden"></div>
+    </section>
+    <section class="card">
+      <h2>기본 통계</h2>
+      <form id="stats-form" class="row">
+        <label>시작 <input id="from" type="date" required></label>
+        <label>끝 <input id="to" type="date" required></label>
+        <button type="submit" class="secondary">보기</button>
+      </form>
+      <div id="stats-error" class="hidden"></div>
+      <table id="stats" class="hidden"></table>
+    </section>
+  </main>
+</body>
+</html>

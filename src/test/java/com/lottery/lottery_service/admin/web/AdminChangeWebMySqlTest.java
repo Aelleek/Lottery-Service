@@ -170,6 +170,12 @@ class AdminChangeWebMySqlTest extends MySqlContainerSupport {
     mvc.perform(publish(quarantined, key, body))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.publishedRevision").value("2"));
+    mvc.perform(as(get("/api/v1/admin/rounds/" + round + "/draw-results")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.publicationVersion").value("2"))
+        .andExpect(jsonPath("$.results[0].state").value("SUPERSEDED"))
+        .andExpect(jsonPath("$.results[1].state").value("VERIFIED"))
+        .andExpect(jsonPath("$.results[1].resultId").value(quarantined));
 
     publisher.receive(draw(LottoNumbers.of(1, 2, 3, 4, 5, 10), 7));
     String next =
@@ -189,6 +195,42 @@ class AdminChangeWebMySqlTest extends MySqlContainerSupport {
         .andExpect(status().isNotFound());
     mvc.perform(publish(UUID.randomUUID().toString(), UUID.randomUUID().toString(), body))
         .andExpect(status().isNotFound());
+  }
+
+  @Test
+  @DisplayName("회차 결과 목록은 게시본·격리 결과의 ID, 상태, 번호와 지금 게시 버전을 주고, 없는 회차는 404다")
+  void listsDrawResults() throws Exception {
+    publisher.receive(draw(LottoNumbers.of(1, 2, 3, 4, 5, 6), 7));
+    publisher.receive(draw(LottoNumbers.of(1, 2, 3, 4, 5, 9), 7));
+    String quarantined =
+        jdbc.queryForObject(
+            "SELECT BIN_TO_UUID(public_id) FROM draw_result WHERE round_no = ? AND state = 'QUARANTINED'",
+            String.class,
+            round);
+
+    mvc.perform(as(get("/api/v1/admin/rounds/" + round + "/draw-results")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.publicationVersion").value("1"))
+        .andExpect(jsonPath("$.results.length()").value(2))
+        .andExpect(jsonPath("$.results[0].state").value("VERIFIED"))
+        .andExpect(jsonPath("$.results[1].state").value("QUARANTINED"))
+        .andExpect(jsonPath("$.results[1].resultId").value(quarantined))
+        .andExpect(jsonPath("$.results[1].numbers[5]").value(9));
+    mvc.perform(as(get("/api/v1/admin/rounds/999999/draw-results")))
+        .andExpect(status().isNotFound());
+
+    MemberPrincipal member =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.GOOGLE, "member-" + System.nanoTime()),
+            OAuthProvider.GOOGLE);
+    mvc.perform(
+            get("/api/v1/admin/rounds/" + round + "/draw-results")
+                .with(oauth2Login().oauth2User(member)))
+        .andExpect(status().isForbidden());
+    jdbc.update("UPDATE admin_grant SET role = 'OPERATOR' WHERE member_id = ?", admin.memberId());
+    mvc.perform(as(get("/api/v1/admin/rounds/" + round + "/draw-results")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.results.length()").value(2));
   }
 
   @Test

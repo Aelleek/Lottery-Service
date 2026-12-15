@@ -93,7 +93,7 @@ job 큐에서 다음 일을 고를 때만 `SKIP LOCKED`를 쓴다. 추천 중복
 
 | 헤더 | 값 | 막는 것 |
 |---|---|---|
-| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'` | 끼워 넣은 스크립트 실행, 다른 사이트가 우리 화면을 틀 안에 넣어 클릭을 훔치는 것 |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'` | 끼워 넣은 스크립트 실행, 폼을 다른 출처로 보내는 것, 다른 사이트가 우리 화면을 틀 안에 넣어 클릭을 훔치는 것 |
 | `X-Frame-Options` | `DENY` | 위와 같음. 오래된 브라우저용 |
 | `X-Content-Type-Options` | `nosniff` | 브라우저가 파일 종류를 추측해 스크립트로 실행하는 것 |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` | 다른 사이트로 이동할 때 주소의 경로·검색어가 넘어가는 것 |
