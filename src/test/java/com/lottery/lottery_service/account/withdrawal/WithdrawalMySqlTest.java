@@ -21,6 +21,7 @@ import com.lottery.lottery_service.notification.UnknownMessageReconciler;
 import com.lottery.lottery_service.notification.budget.BudgetProperties;
 import com.lottery.lottery_service.notification.budget.MessageBudgetStore;
 import com.lottery.lottery_service.notification.budget.MessagePurpose;
+import com.lottery.lottery_service.record.HistoryImportStore;
 import com.lottery.lottery_service.stats.UsageEventStore;
 import com.lottery.lottery_service.support.MutableClock;
 import com.lottery.lottery_service.support.MySqlContainerSupport;
@@ -32,6 +33,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
@@ -83,10 +85,12 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
     jdbc = new JdbcTemplate(dataSource);
     for (String t :
         List.of(
+            "SPRING_SESSION",
             "job",
             "usage_event",
             "message_budget",
             "delivery_message",
+            "verification_challenge",
             "member_contact",
             "consent_event",
             "command_operation",
@@ -178,6 +182,91 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("탈퇴 삭제는 가져오기 항목·인증 요청·인증 메시지까지 지우고, 다른 회원의 기록·연락처·인증 요청은 그대로 둔다")
+  void withdrawalDeletesOnlyThatMembersData() {
+    long claim = jdbc.queryForObject("SELECT id FROM subject_claim", Long.class);
+    long guestRecord =
+        jdbc.queryForObject(
+            "SELECT id FROM lotto_record WHERE owner_subject_id = ?", Long.class, guest);
+    long memberRecord =
+        jdbc.queryForObject(
+            "SELECT id FROM lotto_record WHERE owner_subject_id = ?",
+            Long.class,
+            member.subjectId());
+    jdbc.update(
+        "INSERT INTO history_import_item (claim_id, source_record_id, target_record_id, outcome)"
+            + " VALUES (?, ?, ?, 'MERGED')",
+        claim,
+        guestRecord,
+        memberRecord);
+    MemberLogin other = new AccountStore(jdbc, tm, clock).login(OAuthProvider.KAKAO, "stayer");
+    long otherGuest =
+        new GuestCredentialStore(jdbc, tm, clock, TestSecrets.keys()).issue().subjectId();
+    jdbc.update(
+        "INSERT INTO lotto_record (public_id, owner_subject_id, round_no, numbers_key, recommended_at)"
+            + " VALUES (UUID_TO_BIN(UUID()), ?, ?, '01 02 03 04 05 09', NOW(6))",
+        otherGuest,
+        ROUND);
+    long otherGuestRecord = jdbc.queryForObject("SELECT MAX(id) FROM lotto_record", Long.class);
+    new SubjectClaimStore(jdbc, tm, clock).claim(otherGuest, other.subjectId());
+    long otherClaim =
+        jdbc.queryForObject(
+            "SELECT id FROM subject_claim WHERE member_subject_id = ?",
+            Long.class,
+            other.subjectId());
+    jdbc.update(
+        "INSERT INTO history_import_item (claim_id, source_record_id, outcome)"
+            + " VALUES (?, ?, 'SKIPPED_SOURCE_EXPIRED')",
+        otherClaim,
+        otherGuestRecord);
+    jdbc.update(
+        "INSERT INTO lotto_record (public_id, owner_subject_id, round_no, numbers_key, purchased,"
+            + " purchased_at) VALUES (UUID_TO_BIN(UUID()), ?, ?, '01 02 03 04 05 06', TRUE, NOW(6))",
+        other.subjectId(),
+        ROUND);
+    jdbc.update(
+        "INSERT INTO member_contact (member_id, address_ciphertext, key_version, verified_at)"
+            + " VALUES (?, ?, 1, NOW(6))",
+        other.memberId(),
+        new byte[] {4});
+    for (long owner : List.of(member.memberId(), other.memberId())) {
+      jdbc.update(
+          "INSERT INTO verification_challenge (public_id, member_id, target_hmac, key_version,"
+              + " expected_contact_version, state, expires_at)"
+              + " VALUES (UUID_TO_BIN(UUID()), ?, ?, 1, 0, 'CONSUMED', NOW(6))",
+          owner,
+          new byte[32]);
+      long challenge =
+          jdbc.queryForObject("SELECT MAX(id) FROM verification_challenge", Long.class);
+      jdbc.update(
+          "INSERT INTO delivery_message (public_id, purpose, member_id, challenge_id, state,"
+              + " provider_request_key, expires_at) VALUES (UUID_TO_BIN(UUID()), 'VERIFICATION', ?,"
+              + " ?, 'ACCEPTED', UUID_TO_BIN(UUID()), NOW(6))",
+          owner,
+          challenge);
+    }
+
+    new WithdrawalService(jdbc, tm, jobs, clock).block(member.memberId());
+    assertThat(runner(journal()).runOnce()).contains(JobState.SUCCEEDED);
+
+    assertThat(jdbc.queryForList("SELECT claim_id FROM history_import_item", Long.class))
+        .containsExactly(otherClaim);
+    for (String table : List.of("verification_challenge", "member_contact")) {
+      assertThat(jdbc.queryForList("SELECT member_id FROM " + table, Long.class))
+          .as(table)
+          .containsExactly(other.memberId());
+    }
+    assertThat(
+            jdbc.queryForList(
+                "SELECT member_id FROM delivery_message WHERE purpose = 'VERIFICATION'",
+                Long.class))
+        .containsExactly(other.memberId());
+    assertThat(jdbc.queryForList("SELECT owner_subject_id FROM lotto_record", Long.class))
+        .containsExactlyInAnyOrder(other.subjectId(), otherGuest);
+    assertThat(state("member", other.memberId())).isEqualTo("ACTIVE");
+  }
+
+  @Test
   @DisplayName("local·test용 파일 삭제 기록으로 탈퇴 흐름이 끝까지 돌고 파일에 회원 외부 ID가 남는다(D-052)")
   void withdrawalWithLocalFileJournal(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("journal.jsonl");
@@ -201,7 +290,14 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
 
     assertThat(result).isEqualTo(new RestoreReplay.Result(1, 0, 1));
     assertThat(state("member", member.memberId())).isEqualTo("WITHDRAWING");
-    assertThat(runner(journal).runOnce()).contains(JobState.SUCCEEDED);
+    RestoreWithdrawalFinisher finisher =
+        new RestoreWithdrawalFinisher(
+            jdbc,
+            jobs,
+            new WithdrawalJobHandler(jdbc, journal, budget, jobs, tm, clock),
+            tm,
+            clock);
+    assertThat(finisher.finish()).isZero();
     assertThat(state("member", member.memberId())).isEqualTo("WITHDRAWN");
     assertThat(replay.replay(journal)).isEqualTo(new RestoreReplay.Result(0, 2, 1));
 
@@ -209,6 +305,65 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
     assertThat(replay.revokeAllSessions()).isPositive();
     assertThat(jdbc.queryForObject("SELECT SUM(auth_version) FROM member", Long.class))
         .isGreaterThan(before);
+  }
+
+  @Test
+  @DisplayName("복원 명령 안에서 삭제 기록 저장소가 멈춰 삭제를 끝내지 못하면 남은 삭제 수를 돌려준다")
+  void finisherReportsUnfinished() {
+    new WithdrawalService(jdbc, tm, jobs, clock).block(member.memberId());
+    RestoreWithdrawalFinisher finisher =
+        new RestoreWithdrawalFinisher(
+            jdbc,
+            jobs,
+            new WithdrawalJobHandler(
+                jdbc, new UnavailableDeletionJournal(), budget, jobs, tm, clock),
+            tm,
+            clock);
+
+    assertThat(finisher.finish()).isEqualTo(1);
+    assertThat(state("member", member.memberId())).isEqualTo("WITHDRAWING");
+  }
+
+  @Test
+  @DisplayName("탈퇴를 접수하면 그 회원의 모든 세션을 바로 지우고, 기다리는 가져오기 job은 취소한다. 다른 회원 것은 그대로다")
+  void blockRevokesSessionsAndImports() {
+    String publicId =
+        jdbc.queryForObject(
+            "SELECT BIN_TO_UUID(public_id) FROM member WHERE id = ?",
+            String.class,
+            member.memberId());
+    for (String[] row :
+        List.of(
+            new String[] {"s1", publicId},
+            new String[] {"s2", publicId},
+            new String[] {"s3", "other"})) {
+      jdbc.update(
+          "INSERT INTO SPRING_SESSION (primary_id, session_id, creation_time, last_access_time,"
+              + " max_inactive_interval, expiry_time, principal_name) VALUES (?, ?, 0, 0, 60, ?, ?)",
+          row[0],
+          row[0] + "-id",
+          Long.MAX_VALUE,
+          row[1]);
+    }
+    jobs.enqueue(
+        "HISTORY_IMPORT",
+        "claim:1",
+        "{\"claimId\":1,\"memberSubjectId\":" + member.subjectId() + "}",
+        clock.instant());
+    jobs.enqueue(
+        "HISTORY_IMPORT", "claim:2", "{\"claimId\":2,\"memberSubjectId\":-1}", clock.instant());
+
+    new WithdrawalService(jdbc, tm, jobs, clock).block(member.memberId());
+
+    assertThat(
+            jdbc.queryForList(
+                "SELECT primary_id FROM SPRING_SESSION ORDER BY primary_id", String.class))
+        .containsExactly("s3");
+    assertThat(
+            jdbc.queryForList(
+                "SELECT state FROM job WHERE job_type = 'HISTORY_IMPORT' ORDER BY id",
+                String.class))
+        .containsExactly("CANCELED", "READY");
   }
 
   @Test
@@ -246,6 +401,38 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
     MemberLogin again = new AccountStore(jdbc, tm, clock).login(OAuthProvider.KAKAO, "leaver");
     assertThat(again.newMember()).isTrue();
     assertThat(again.memberId()).isNotEqualTo(member.memberId());
+  }
+
+  @Test
+  @DisplayName("기록이 한 번에 지우는 수(500)보다 많아도 탈퇴 삭제가 회원과 귀속한 비회원의 기록을 모두 지운다")
+  void withdrawalDeletesRecordsBeyondOneBatch() {
+    List<Object[]> rows = new ArrayList<>();
+    for (int a = 10; a <= 43; a++) {
+      for (int b = a + 1; b <= 44; b++) {
+        for (int c = b + 1; c <= 45; c++) {
+          if (rows.size() < WithdrawalJobHandler.RECORD_BATCH + 10) {
+            rows.add(
+                new Object[] {
+                  member.subjectId(),
+                  ROUND,
+                  String.format(Locale.ROOT, "01 02 03 %02d %02d %02d", a, b, c)
+                });
+          }
+        }
+      }
+    }
+    jdbc.batchUpdate(
+        "INSERT INTO lotto_record (public_id, owner_subject_id, round_no, numbers_key,"
+            + " recommended_at) VALUES (UUID_TO_BIN(UUID()), ?, ?, ?, NOW(6))",
+        rows);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lotto_record", Long.class))
+        .isGreaterThan(WithdrawalJobHandler.RECORD_BATCH);
+    new WithdrawalService(jdbc, tm, jobs, clock).block(member.memberId());
+
+    assertThat(runner(journal()).runOnce()).contains(JobState.SUCCEEDED);
+
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lotto_record", Long.class)).isZero();
+    assertThat(state("member", member.memberId())).isEqualTo("WITHDRAWN");
   }
 
   @Test
@@ -300,6 +487,38 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
     assertThat(jdbc.queryForMap("SELECT reserved_units, spent_units FROM message_budget"))
         .containsEntry("reserved_units", 0L)
         .containsEntry("spent_units", 143L);
+  }
+
+  @Test
+  @DisplayName(
+      "탈퇴 때 제공자 메시지 ID가 있는 UNKNOWN은 UNKNOWN으로 남아 ID로 계속 대조되고, 개인 자료는 지워지며 새 메시지는 생기지 않는다(T56)")
+  void unknownWithProviderIdKeepsReconciling() {
+    jdbc.update("UPDATE delivery_message SET provider_message_id = 'M-56' WHERE id = ?", message);
+    new WithdrawalService(jdbc, tm, jobs, clock).block(member.memberId());
+    assertThat(runner(journal()).runOnce()).contains(JobState.SUCCEEDED);
+
+    assertThat(
+            jdbc.queryForMap(
+                "SELECT state, cost_state, provider_message_id, payload_ciphertext,"
+                    + " recipient_ciphertext FROM delivery_message"))
+        .containsEntry("state", "UNKNOWN")
+        .containsEntry("cost_state", "RESERVED")
+        .containsEntry("provider_message_id", "M-56")
+        .containsEntry("payload_ciphertext", null)
+        .containsEntry("recipient_ciphertext", null);
+
+    UnknownMessageReconciler reconciler = new UnknownMessageReconciler(jdbc, budget, jobs, clock);
+    String after =
+        new TransactionTemplate(tm)
+            .execute(s -> reconciler.apply(message, new ProviderStatus.Accepted("M-56")));
+
+    assertThat(after).isEqualTo("ACCEPTED");
+    assertThat(jdbc.queryForMap("SELECT state, cost_state FROM delivery_message"))
+        .containsEntry("state", "ACCEPTED")
+        .containsEntry("cost_state", "SPENT");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM delivery_message", Long.class))
+        .isEqualTo(1);
+    assertThat(budget.matchesMessages(LocalDate.parse("2026-11-01"))).isTrue();
   }
 
   @Test
@@ -374,6 +593,39 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
             jdbc.queryForObject(
                 "SELECT COUNT(*) FROM job WHERE job_type = ?", Long.class, WithdrawalService.JOB))
         .isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("탈퇴를 접수한 뒤나 삭제가 끝난 뒤에 가져오기 묶음이 돌아도 NOT_FOUND이고 기록을 되살리지 않는다(T22 일부)")
+  void lateImportAfterWithdrawal() {
+    long claim = jdbc.queryForObject("SELECT id FROM subject_claim", Long.class);
+    HistoryImportStore imports = new HistoryImportStore(jdbc, jobs);
+    TransactionTemplate tx = new TransactionTemplate(tm);
+    new WithdrawalService(jdbc, tm, jobs, clock).block(member.memberId());
+
+    assertImportNotFound(tx, imports, claim);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM lotto_record WHERE owner_subject_id = ?",
+                Long.class,
+                member.subjectId()))
+        .isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM history_import_item", Long.class))
+        .isZero();
+
+    assertThat(runner(journal()).runOnce()).contains(JobState.SUCCEEDED);
+    assertImportNotFound(tx, imports, claim);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lotto_record", Long.class)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM history_import_item", Long.class))
+        .isZero();
+  }
+
+  private void assertImportNotFound(
+      TransactionTemplate tx, HistoryImportStore imports, long claim) {
+    assertThatThrownBy(
+            () -> tx.execute(s -> imports.importBatch(member.subjectId(), claim, 0, 200)))
+        .isInstanceOfSatisfying(
+            BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(ErrorCode.NOT_FOUND));
   }
 
   private DeletionJournal journal() {

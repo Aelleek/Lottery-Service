@@ -1,6 +1,6 @@
 plugins {
   id 'java'
-  id 'org.springframework.boot' version '3.4.4'
+  id 'org.springframework.boot' version '4.2.0'
   id 'io.spring.dependency-management' version '1.1.7'
   id 'com.diffplug.spotless' version '6.25.0'
   id 'checkstyle'
@@ -25,9 +25,6 @@ configurations {
 repositories {
   mavenCentral()
 }
-
-// Boot 3.4.4 BOM의 Testcontainers 1.20.6은 Docker API 1.32로 붙어 Docker 29(최소 1.40)에서 실패한다
-ext['testcontainers.version'] = '1.21.4'
 
 /* -------- Spotless (format owner) -------- */
 spotless {
@@ -110,26 +107,28 @@ tasks.withType(Pmd).configureEach { t ->
 /* -------- Dependencies -------- */
 dependencies {
   implementation 'org.springframework.boot:spring-boot-starter-jdbc'
-  implementation 'org.springframework.boot:spring-boot-starter-web'
+  implementation 'org.springframework.boot:spring-boot-starter-webmvc'
   implementation 'org.springframework.boot:spring-boot-starter-validation'
-  implementation 'org.springframework.boot:spring-boot-starter-oauth2-client'
-  implementation 'org.springframework.session:spring-session-jdbc'
+  implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-client'
+  implementation 'org.springframework.boot:spring-boot-starter-session-jdbc'
 
   compileOnly 'org.projectlombok:lombok'
   annotationProcessor 'org.projectlombok:lombok'
 
   developmentOnly 'org.springframework.boot:spring-boot-devtools'
 
-  implementation 'org.flywaydb:flyway-core'
+  implementation 'org.springframework.boot:spring-boot-starter-flyway'
   implementation 'org.flywaydb:flyway-mysql'
 
   runtimeOnly 'com.mysql:mysql-connector-j'
   testRuntimeOnly 'com.h2database:h2' // 임시 내장 DB
 
   testImplementation 'org.springframework.boot:spring-boot-starter-test'
-  testImplementation 'org.springframework.security:spring-security-test'
-  testImplementation 'org.testcontainers:junit-jupiter'
-  testImplementation 'org.testcontainers:mysql'
+  testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+  testImplementation 'org.springframework.boot:spring-boot-starter-security-oauth2-client-test'
+  testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
+  testImplementation 'org.testcontainers:testcontainers-mysql'
+  testImplementation 'com.networknt:json-schema-validator:3.0.9' // openapi 응답 계약 검사
   testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
   // pmd-java 런타임 의존성 (플러그인이 알아서 받는 경우도 있으나 명시해둠)
@@ -137,9 +136,17 @@ dependencies {
 }
 
 /* -------- Tests -------- */
+/* 테스트 JVM의 기본 시간대를 UTC도 서울도 아닌 곳(UTC+14)으로, 기본 로캘을 0~9가 아닌 숫자를 쓰는 곳(ar-SA)으로 둔다.
+   코드가 시간대나 로캘을 빠뜨리고 서버 기본값에 기대면 CI(UTC)와 로컬(서울) 어디서든 테스트가 깨지게 한다. */
+tasks.withType(Test).configureEach {
+  systemProperty 'user.timezone', 'Pacific/Kiritimati'
+  systemProperty 'user.language', 'ar'
+  systemProperty 'user.country', 'SA'
+}
+
 tasks.named('test') {
   useJUnitPlatform {
-    excludeTags 'mysql'
+    excludeTags 'mysql', 'load'
   }
 }
 
@@ -151,8 +158,33 @@ tasks.register('mysqlTest', Test) {
   classpath = sourceSets.test.runtimeClasspath
   useJUnitPlatform {
     includeTags 'mysql'
+    excludeTags 'load'
   }
   shouldRunAfter tasks.named('test')
+}
+
+/* -------- Load test (07 3절 목표, 로컬 MySQL 컨테이너. -Dload.seconds 등으로 조정) -------- */
+tasks.register('loadTest', Test) {
+  description = 'Runs the local load test against a MySQL 8.4 container.'
+  group = 'verification'
+  testClassesDirs = sourceSets.test.output.classesDirs
+  classpath = sourceSets.test.runtimeClasspath
+  useJUnitPlatform {
+    includeTags 'load'
+  }
+  systemProperties System.properties.findAll { it.key.toString().startsWith('load.') }
+  testLogging {
+    showStandardStreams = true
+  }
+}
+
+/* -------- Load run against a running app (-Dload.baseUrl=...) -------- */
+tasks.register('loadRun', JavaExec) {
+  description = 'Runs the load driver against -Dload.baseUrl.'
+  group = 'verification'
+  classpath = sourceSets.test.runtimeClasspath
+  mainClass = 'com.lottery.lottery_service.load.LoadDriver'
+  systemProperties System.properties.findAll { it.key.toString().startsWith('load.') }
 }
 
 /* -------- Ensure spotlessCheck is part of 'check' pipeline -------- */

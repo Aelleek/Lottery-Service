@@ -77,7 +77,7 @@ public class CommandOperationStore {
     List<Map<String, Object>> rows =
         jdbc.queryForList(
             "SELECT id, public_id, request_hash, state, lease_until, resource_public_id,"
-                + " completion_code FROM command_operation WHERE subject_id = ? AND operation = ?"
+                + " completion_code, token_expires_at FROM command_operation WHERE subject_id = ? AND operation = ?"
                 + " AND token_id = ? AND client_key = ? FOR UPDATE",
             subjectId,
             token.operation(),
@@ -112,7 +112,8 @@ public class CommandOperationStore {
     if ("PROCESSING".equals(state) && leaseUntil != null && leaseUntil.isAfter(now)) {
       return new CommandStart.InProgress(publicId);
     }
-    if (token.expiredAt(now)) {
+    Instant storedExpiry = instant((LocalDateTime) row.get("token_expires_at"));
+    if (token.expiredAt(now) || (storedExpiry != null && !now.isBefore(storedExpiry))) {
       throw expired();
     }
     long id = ((Number) row.get("id")).longValue();
@@ -191,6 +192,21 @@ public class CommandOperationStore {
     if (changed != 1) {
       throw new IllegalStateException("command lease lost: " + started.publicId());
     }
+  }
+
+  /**
+   * 호출한 쪽 트랜잭션 안에서 처리 권한을 지금부터 {@link #LEASE}만큼 늘린다. 외부 호출 직전에 불러 그 호출이 끝나기 전에 다른 재시도가 넘겨받지 않게 한다.
+   *
+   * @return 권한을 아직 갖고 있어 늘렸으면 {@code true}
+   */
+  public boolean renewLease(CommandStart.Started started) {
+    return jdbc.update(
+            "UPDATE command_operation SET lease_until = ? WHERE id = ? AND state = 'PROCESSING'"
+                + " AND lease_token = ?",
+            utc(clock.instant().plus(LEASE)),
+            started.operationId(),
+            bytes(started.leaseToken()))
+        == 1;
   }
 
   /** 끝난 명령의 응답 요약. 없으면 빈 값. */

@@ -2,6 +2,8 @@ package com.lottery.lottery_service.admin;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -135,6 +137,13 @@ class AdminOperationsMySqlTest extends MySqlContainerSupport {
         .containsEntry("action", "RESULT_PUBLISH")
         .containsEntry("target_key", Long.toString(quarantined))
         .containsEntry("reason", "동행복권 공지 확인");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT CONCAT(JSON_EXTRACT(before_json, '$.publicationVersion'), '>',"
+                    + " JSON_EXTRACT(after_json, '$.publicationVersion')) FROM admin_audit_event"
+                    + " WHERE outcome = 'SUCCEEDED'",
+                String.class))
+        .isEqualTo("1>2");
   }
 
   @Test
@@ -165,20 +174,37 @@ class AdminOperationsMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("수동 다시 보내기는 OPERATOR가 할 수 있고 실행 뒤 성공 감사, 관리자 아닌 회원은 FORBIDDEN이고 감사를 남기지 않는다")
+  @DisplayName(
+      "수동 다시 보내기는 OPERATOR가 할 수 있고 실행 뒤 성공 감사, 관리자 아닌 회원은 FORBIDDEN이고 거부 감사를 남긴다(2026-11-09 Q17)")
   void resend() {
-    when(resend.resend(ROUND, AdminRole.OPERATOR)).thenReturn(new SlotResult(true, null, 0, 0));
+    when(resend.resend(eq(ROUND), eq(AdminRole.OPERATOR), any()))
+        .thenReturn(new SlotResult(true, null, 0, 0, 0));
 
     assertThat(operations.resendNotifications(operator, ROUND, "제공자 장애 복구").success()).isTrue();
     assertCode(() -> operations.resendNotifications(plain, ROUND, "x"), ErrorCode.FORBIDDEN);
 
     assertThat(audits())
-        .singleElement()
-        .satisfies(
-            r -> {
-              assertThat(r).containsEntry("action", "NOTIFICATION_RESEND");
-              assertThat(r).containsEntry("outcome", "SUCCEEDED");
-            });
+        .extracting(r -> r.get("actor_member_id") + ":" + r.get("action") + ":" + r.get("outcome"))
+        .containsExactly(
+            operator + ":NOTIFICATION_RESEND:SUCCEEDED", plain + ":NOTIFICATION_RESEND:REJECTED");
+  }
+
+  @Test
+  @DisplayName("수동 다시 보내기가 업무 오류로 거부되면 REJECTED, 예상하지 못한 오류면 FAILED 감사를 남기고 오류를 그대로 던진다")
+  void resendFailuresAreAudited() {
+    when(resend.resend(eq(ROUND), eq(AdminRole.OPERATOR), any()))
+        .thenThrow(new BusinessException(ErrorCode.DISPATCH_WINDOW_CLOSED, "기한 지남"))
+        .thenThrow(new IllegalStateException("provider down"));
+
+    assertCode(
+        () -> operations.resendNotifications(operator, ROUND, "다시 보내기"),
+        ErrorCode.DISPATCH_WINDOW_CLOSED);
+    assertThatThrownBy(() -> operations.resendNotifications(operator, ROUND, "다시 보내기"))
+        .isInstanceOf(IllegalStateException.class);
+
+    assertThat(audits())
+        .extracting(r -> r.get("action") + ":" + r.get("outcome"))
+        .containsExactly("NOTIFICATION_RESEND:REJECTED", "NOTIFICATION_RESEND:FAILED");
   }
 
   private List<Map<String, Object>> audits() {

@@ -2,8 +2,6 @@ package com.lottery.lottery_service.notification;
 
 import static com.lottery.lottery_service.common.db.DbValues.instant;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import java.time.Clock;
@@ -13,8 +11,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 관리자 회차 알림 현황({@code GET /admin/rounds/{round}/notification-status})의 서버 부분(D-056). 슬롯별 결과는 발송 슬롯
@@ -24,6 +25,16 @@ import org.springframework.stereotype.Component;
 public class RoundNotificationStatusQuery {
 
   private static final ObjectMapper MAPPER = new ObjectMapper();
+  private static final Set<String> CAUSE_CODES =
+      Set.of(
+          "RESULT_NOT_PUBLISHED",
+          "RESULT_FETCH_ERROR",
+          "RESULT_QUARANTINED",
+          "EVALUATION_PENDING",
+          "PROVIDER_ERROR",
+          "BUDGET_EXHAUSTED",
+          "DELIVERY_PAUSED",
+          "PARTIAL_FAILURE");
   private static final List<String> STATES =
       List.of(
           "PENDING",
@@ -94,19 +105,26 @@ public class RoundNotificationStatusQuery {
         continue;
       }
       String cause = (String) row.get("last_error_code");
+      JsonNode result = read((String) row.get("cursor_json"));
       String outcome =
           !finished
               ? "RUNNING"
-              : ("SUCCEEDED".equals(state) && cause == null ? "SUCCEEDED" : "FAILED");
-      JsonNode result = read((String) row.get("cursor_json"));
+              : ("SUCCEEDED".equals(state)
+                      && cause == null
+                      && result.path("success").asBoolean(true)
+                  ? "SUCCEEDED"
+                  : "FAILED");
       slots.add(
           new Slot(
-              Instant.parse(payload.path("at").asText()),
+              Instant.parse(payload.path("at").asString()),
               "AUTO",
               outcome,
-              finished ? cause : null,
+              finished && cause != null && CAUSE_CODES.contains(cause) ? cause : null,
               result.path("failed").asInt(0),
-              "FAILED".equals(outcome) && payload.path("alert").asBoolean()));
+              "FAILED".equals(outcome)
+                  && (result.has("alerted")
+                      ? result.path("alerted").asBoolean()
+                      : payload.path("alert").asBoolean())));
     }
 
     Map<String, Long> counts = new LinkedHashMap<>();

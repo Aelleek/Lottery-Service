@@ -1,17 +1,13 @@
 package com.lottery.lottery_service.notification.solapi;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.lottery.lottery_service.common.http.BoundedHttp;
 import com.lottery.lottery_service.notification.ProviderStatus;
 import com.lottery.lottery_service.notification.SendOutcome;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -22,6 +18,12 @@ import java.util.Iterator;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * SOLAPI 메시지 API 호출. DB 트랜잭션 밖에서 부른다. 연결·응답 시간 제한은 5초, 응답 본문은 256KB까지만 읽고, 주소 이동은 따르지 않는다(03 6.4).
@@ -39,10 +41,14 @@ public class SolapiClient {
   private static final Duration TIMEOUT = Duration.ofSeconds(5);
   private static final int MAX_BODY = 256 * 1024;
 
+  /** 요청 키로 찾을 때 따라가는 조회 쪽 수 상한(쪽마다 500건). */
+  static final int MAX_LOOKUP_PAGES = 10;
+
   private final SolapiProperties properties;
   private final Clock clock;
   private final HttpClient http;
-  private final ObjectMapper json = new ObjectMapper();
+  private final ObjectMapper json =
+      JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
   /** 설정과 시계로 만든다. */
   public SolapiClient(SolapiProperties properties, Clock clock) {
@@ -101,12 +107,12 @@ public class SolapiClient {
       return new SendOutcome.NotAccepted("HTTP_" + response.status());
     }
     JsonNode accepted = response.body().path("messageList").path(0);
-    if ("2000".equals(accepted.path("statusCode").asText())
-        && !accepted.path("messageId").asText().isEmpty()) {
-      return new SendOutcome.Accepted(accepted.path("messageId").asText());
+    if ("2000".equals(accepted.path("statusCode").asString())
+        && !accepted.path("messageId").asString().isEmpty()) {
+      return new SendOutcome.Accepted(accepted.path("messageId").asString());
     }
     JsonNode failed = response.body().path("failedMessageList").path(0);
-    String code = failed.path("statusCode").asText("");
+    String code = failed.path("statusCode").asString("");
     if (code.matches("1\\d{3}")) {
       return new SendOutcome.Rejected("SOLAPI_" + code);
     }
@@ -116,23 +122,39 @@ public class SolapiClient {
     return new SendOutcome.Unknown();
   }
 
-  /** 제공자 메시지 ID로 상태를 조회한다({@code GET /messages/v4/list?messageId=}). */
+  /** 제공자 메시지 ID로 상태를 조회한다({@code GET /messages/v4/list?messageId=}). 응답에서 그 ID인 메시지만 본다. */
   public ProviderStatus findByMessageId(String messageId) throws IOException {
-    return firstMatch(query("messageId=" + encode(messageId)), null);
+    return firstMatch(query("messageId=" + encode(messageId)).path("messageList"), null, messageId);
   }
 
-  /** 호출 시각 범위에서 {@code customFields}의 요청 키가 같은 메시지를 찾는다. */
+  /**
+   * 호출 시각 범위에서 {@code customFields}의 요청 키가 같은 메시지를 찾는다. 한 쪽(500건)에 없으면 {@code nextKey}로 다음 쪽을
+   * {@link #MAX_LOOKUP_PAGES}쪽까지 본다. 상한을 넘으면 찾지 못했다고 단정하지 않고 실패로 던진다.
+   */
   public ProviderStatus findByRequestKey(String requestKey, Instant from, Instant until)
       throws IOException {
     DateTimeFormatter format = DateTimeFormatter.ISO_OFFSET_DATE_TIME;
-    return firstMatch(
-        query(
-            "dateType=CREATED&startDate="
-                + encode(format.format(from.atOffset(ZoneOffset.UTC)))
-                + "&endDate="
-                + encode(format.format(until.atOffset(ZoneOffset.UTC)))
-                + "&limit=500"),
-        requestKey);
+    String range =
+        "dateType=CREATED&startDate="
+            + encode(format.format(from.atOffset(ZoneOffset.UTC)))
+            + "&endDate="
+            + encode(format.format(until.atOffset(ZoneOffset.UTC)))
+            + "&limit=500";
+    String startKey = null;
+    for (int page = 0; page < MAX_LOOKUP_PAGES; page++) {
+      JsonNode body = query(startKey == null ? range : range + "&startKey=" + encode(startKey));
+      ProviderStatus found = firstMatch(body.path("messageList"), requestKey, null);
+      if (!(found instanceof ProviderStatus.NotFound)) {
+        return found;
+      }
+      JsonNode nextKey = body.path("nextKey");
+      String next = nextKey.isString() ? nextKey.asString() : "";
+      if (next.isEmpty() || next.equals(startKey)) {
+        return found;
+      }
+      startKey = next;
+    }
+    throw new IOException("solapi lookup page limit");
   }
 
   private JsonNode query(String parameters) throws IOException {
@@ -140,19 +162,22 @@ public class SolapiClient {
     if (response.status() != 200) {
       throw new IOException("solapi lookup status " + response.status());
     }
-    return response.body().path("messageList");
+    return response.body();
   }
 
-  private static ProviderStatus firstMatch(JsonNode list, String requestKey) {
-    Iterator<JsonNode> messages = list.elements();
+  private static ProviderStatus firstMatch(JsonNode list, String requestKey, String messageId) {
+    Iterator<JsonNode> messages = list.values().iterator();
     while (messages.hasNext()) {
       JsonNode message = messages.next();
       if (requestKey != null
-          && !requestKey.equals(message.path("customFields").path(REQUEST_KEY_FIELD).asText())) {
+          && !requestKey.equals(message.path("customFields").path(REQUEST_KEY_FIELD).asString())) {
         continue;
       }
-      String id = message.path("messageId").asText();
-      String code = message.path("statusCode").asText("");
+      if (messageId != null && !messageId.equals(message.path("messageId").asString())) {
+        continue;
+      }
+      String id = message.path("messageId").asString();
+      String code = message.path("statusCode").asString("");
       return switch (code) {
         case "4000" -> new ProviderStatus.Delivered(id);
         case "2000", "3000" -> new ProviderStatus.Accepted(id);
@@ -173,19 +198,21 @@ public class SolapiClient {
                 SolapiAuth.header(properties.apiKey(), properties.apiSecret(), clock.instant()))
             .build();
     try {
-      HttpResponse<InputStream> response =
-          http.send(built, HttpResponse.BodyHandlers.ofInputStream());
-      try (InputStream in = response.body()) {
-        byte[] bytes = in.readNBytes(MAX_BODY + 1);
-        if (bytes.length > MAX_BODY) {
-          throw new IOException("solapi response too large");
-        }
-        JsonNode body = bytes.length == 0 ? json.createObjectNode() : json.readTree(bytes);
-        return new Response(response.statusCode(), body == null ? json.createObjectNode() : body);
-      }
+      BoundedHttp.Response response = BoundedHttp.send(http, built, MAX_BODY, TIMEOUT);
+      byte[] bytes = response.body();
+      JsonNode body = bytes.length == 0 ? json.createObjectNode() : parse(bytes);
+      return new Response(response.status(), body == null ? json.createObjectNode() : body);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IOException("interrupted", e);
+    }
+  }
+
+  private JsonNode parse(byte[] bytes) throws IOException {
+    try {
+      return json.readTree(bytes);
+    } catch (JacksonException e) {
+      throw new IOException("solapi response is not json");
     }
   }
 

@@ -16,6 +16,7 @@ import com.lottery.lottery_service.common.job.JobStore;
 import com.lottery.lottery_service.common.number.LottoNumbers;
 import com.lottery.lottery_service.round.RoundStore;
 import com.lottery.lottery_service.round.domain.RoundSchedule;
+import com.lottery.lottery_service.stats.UsageEventStore;
 import com.lottery.lottery_service.support.MySqlContainerSupport;
 import com.lottery.lottery_service.support.TestSecrets;
 import java.time.Clock;
@@ -154,6 +155,114 @@ class HistoryImportStoreMySqlTest extends MySqlContainerSupport {
                 Boolean.class,
                 claim))
         .isTrue();
+  }
+
+  @Test
+  @DisplayName(
+      "마감 전에 합친 직접 등록은 추천 표시가 붙어 마감 뒤 구매 취소에도 추천 기록으로 남고, 마감 뒤에 합친 것은 표시가 없어 취소하면 기록이 숨겨진다(T53)")
+  void cancelAfterMergeKeepsOnlyRecommendedRecords() {
+    tx.execute(s -> store.importBatch(member, claim, 0, 100));
+    DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
+    Clock clock = Clock.fixed(Instant.parse("2026-11-08T01:00:00Z"), ZoneOffset.UTC);
+    PurchaseStore purchases =
+        new PurchaseStore(
+            jdbc,
+            new RoundStore(jdbc, tm),
+            new UsageEventStore(jdbc),
+            new JobStore(jdbc, tm, clock, new JobProperties(null, null)));
+    jdbc.update(
+        "UPDATE lotto_round SET sales_close_at = NOW(6) - INTERVAL 1 SECOND WHERE round_no = ?",
+        OPEN);
+
+    PurchaseStore.CancelOutcome mergedBeforeClose = tx.execute(s -> cancel(purchases, OPEN, B));
+    PurchaseStore.CancelOutcome mergedAfterClose = tx.execute(s -> cancel(purchases, CLOSED, C));
+
+    assertThat(mergedBeforeClose.recordDeleted()).isFalse();
+    Map<String, Object> kept = memberRow(OPEN, B);
+    assertThat(kept.get("recommended_at")).isEqualTo(RECOMMENDED);
+    assertThat(kept.get("purchased")).isEqualTo(false);
+    assertThat(kept.get("deleted_at")).isNull();
+    assertThat(mergedAfterClose.recordDeleted()).isTrue();
+    Map<String, Object> hidden = memberRow(CLOSED, C);
+    assertThat(hidden.get("recommended_at")).isNull();
+    assertThat(hidden.get("purchased")).isEqualTo(false);
+    assertThat(hidden.get("deleted_at")).isNotNull();
+  }
+
+  private PurchaseStore.CancelOutcome cancel(PurchaseStore purchases, int round, String key) {
+    Map<String, Object> row =
+        jdbc.queryForMap(
+            "SELECT BIN_TO_UUID(public_id) AS id, version FROM lotto_record"
+                + " WHERE owner_subject_id = ? AND round_no = ? AND numbers_key = ?",
+            member,
+            round,
+            key);
+    return purchases.cancelPurchase(
+        member,
+        java.util.UUID.fromString((String) row.get("id")),
+        ((Number) row.get("version")).longValue());
+  }
+
+  @Test
+  @DisplayName(
+      "가져오지 않은 귀속 목록은 지우지 않고 기한이 남은 기록 수와 가장 이른 기한을 주고, 다른 회원·가져온 귀속·남은 기록 없는 귀속은 뺀다(2026-11-09 Q20)")
+  void pendingClaims() {
+    GuestClaimQuery query = new GuestClaimQuery(jdbc, Clock.systemUTC());
+    jdbc.update(
+        "UPDATE lotto_record SET expires_at = NOW(6) + INTERVAL 1 DAY"
+            + " WHERE owner_subject_id = ? AND numbers_key = ?",
+        guest,
+        B);
+    LocalDateTime earliest =
+        jdbc.queryForObject(
+            "SELECT expires_at FROM lotto_record WHERE owner_subject_id = ? AND numbers_key = ?",
+            LocalDateTime.class,
+            guest,
+            B);
+
+    List<GuestClaimQuery.GuestClaimView> pending = query.pending(member);
+
+    assertThat(pending).hasSize(1);
+    assertThat(pending.get(0).claimId())
+        .isEqualTo(
+            jdbc.queryForObject(
+                "SELECT BIN_TO_UUID(public_id) FROM subject_claim WHERE id = ?",
+                java.util.UUID.class,
+                claim));
+    assertThat(pending.get(0).recordCount()).isEqualTo(4);
+    assertThat(pending.get(0).expiresAt()).isEqualTo(earliest.toInstant(ZoneOffset.UTC));
+    assertThat(query.pending(guest)).isEmpty();
+
+    jdbc.update("UPDATE lotto_record SET deleted_at = NOW(6) WHERE owner_subject_id = ?", guest);
+    assertThat(query.pending(member)).isEmpty();
+    jdbc.update("UPDATE lotto_record SET deleted_at = NULL WHERE owner_subject_id = ?", guest);
+    tx.execute(s -> store.importBatch(member, claim, 0, 100));
+    assertThat(query.pending(member)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("기한이 비어 있는 비회원 기록은 추첨일+30일이 지나면 목록에서 빠지고 가져오지 않는다(02 8절)")
+  void drawPlusThirtyDaysCutoff() {
+    int old = 1100;
+    jdbc.update(
+        "INSERT INTO lotto_round (round_no, sales_open_at, sales_close_at, draw_at, schedule_version)"
+            + " VALUES (?, NOW(6) - INTERVAL 40 DAY, NOW(6) - INTERVAL 31 DAY - INTERVAL 1 HOUR,"
+            + " NOW(6) - INTERVAL 31 DAY, 1)",
+        old);
+    jdbc.update("DELETE FROM lotto_record WHERE owner_subject_id = ?", guest);
+    String key = LottoNumbers.of(7, 8, 9, 10, 11, 12).key();
+    jdbc.update(
+        "INSERT INTO lotto_record (public_id, owner_subject_id, round_no, numbers_key,"
+            + " recommended_at, created_at) VALUES (UUID_TO_BIN(UUID()), ?, ?, ?, ?, ?)",
+        guest,
+        old,
+        key,
+        RECOMMENDED,
+        RECOMMENDED);
+
+    assertThat(new GuestClaimQuery(jdbc, Clock.systemUTC()).pending(member)).isEmpty();
+    tx.execute(s -> store.importBatch(member, claim, 0, 100));
+    assertThat(outcomes()).containsEntry(key, "SKIPPED_SOURCE_EXPIRED");
   }
 
   @Test

@@ -91,6 +91,62 @@ class JobStoreMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("다시 시도 대기(RETRY_WAIT)와 새 job(READY) 중 먼저 때가 된 것부터 가져간다")
+  void claimOldestAcrossStates() {
+    store.enqueue("EVALUATE", "ready", "{}", T0.plusSeconds(2));
+    store.enqueue("EVALUATE", "retry", "{}", T0.plusSeconds(1));
+    jdbc.update("UPDATE job SET state = 'RETRY_WAIT' WHERE dedupe_key = 'retry'");
+    store.enqueue("EVALUATE", "ready-old", "{}", T0);
+    clock.set(T0.plusSeconds(5));
+
+    List<String> order = new java.util.ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      long id = store.claim(TYPES).orElseThrow().id();
+      order.add(
+          jdbc.queryForObject(
+              "SELECT CAST(dedupe_key AS CHAR) FROM job WHERE id = ?", String.class, id));
+    }
+    assertThat(order).containsExactly("ready-old", "retry", "ready");
+    assertThat(store.claim(TYPES)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("가장 이른 job이 다른 worker에 잠겨 있으면 다른 상태의 다음으로 이른 job을 가져간다")
+  void claimEarliestUnlockedAcrossStates() throws Exception {
+    store.enqueue("EVALUATE", "a", "{}", T0);
+    store.enqueue("EVALUATE", "b", "{}", T0.plusSeconds(10));
+    store.enqueue("EVALUATE", "c", "{}", T0.plusSeconds(5));
+    jdbc.update("UPDATE job SET state = 'RETRY_WAIT' WHERE dedupe_key = 'c'");
+    long a = jdbc.queryForObject("SELECT id FROM job WHERE dedupe_key = 'a'", Long.class);
+    long c = jdbc.queryForObject("SELECT id FROM job WHERE dedupe_key = 'c'", Long.class);
+    clock.set(T0.plusSeconds(20));
+
+    try (Connection held = dataSource.getConnection()) {
+      held.setAutoCommit(false);
+      try (Statement st = held.createStatement()) {
+        st.executeQuery("SELECT id FROM job WHERE id = " + a + " FOR UPDATE").close();
+      }
+      assertThat(store.claim(TYPES).orElseThrow().id()).isEqualTo(c);
+      held.rollback();
+    }
+  }
+
+  @Test
+  @DisplayName("job 받기 조회는 상태·시각 인덱스 순서로 읽어 정렬하지 않는다(실행할 job을 모두 잠그지 않는다)")
+  void claimUsesDueIndexOrder() {
+    List<Map<String, Object>> plan =
+        jdbc.queryForList(
+            "EXPLAIN "
+                + JobStore.CLAIM_SQL
+                    .formatted("'EVALUATE'")
+                    .replaceFirst("\\?", "'READY'")
+                    .replaceFirst("\\?", "NOW(6)"));
+    assertThat(plan).hasSize(1);
+    assertThat(plan.get(0).get("key")).isEqualTo("ix_job_due");
+    assertThat(String.valueOf(plan.get(0).get("Extra"))).doesNotContain("filesort");
+  }
+
+  @Test
   @DisplayName("다른 트랜잭션이 잠근 job은 건너뛰고 다음 job을 가져간다(SKIP LOCKED)")
   void claimSkipsLockedRows() throws Exception {
     store.enqueue("EVALUATE", "a", "{}", T0);
@@ -107,6 +163,29 @@ class JobStoreMySqlTest extends MySqlContainerSupport {
       assertThat(lease.id()).isNotEqualTo(first);
       c.rollback();
     }
+  }
+
+  @Test
+  @DisplayName("회수 중 job별 후속 처리가 실패하면 회수 전체를 되돌리고 다음 회수에서 다시 한다")
+  void recoveryRollsBackWhenCallbackFails() {
+    store.enqueue("EVALUATE", "round:1200", "{}", T0);
+    JobLease lease = store.claim(TYPES).orElseThrow();
+    clock.set(T0.plus(LEASE));
+
+    assertThatThrownBy(
+            () ->
+                store.recoverExpired(
+                    job -> {
+                      throw new IllegalStateException("db down");
+                    }))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(jdbc.queryForObject("SELECT state FROM job WHERE id = ?", String.class, lease.id()))
+        .isEqualTo("RUNNING");
+
+    List<Long> seen = new java.util.ArrayList<>();
+    assertThat(store.recoverExpired(job -> seen.add(job.id())))
+        .containsExactly(new RecoveredJob(lease.id(), "EVALUATE", JobState.RETRY_WAIT, 1));
+    assertThat(seen).containsExactly(lease.id());
   }
 
   @Test
@@ -205,6 +284,79 @@ class JobStoreMySqlTest extends MySqlContainerSupport {
     assertThat(count("job_type = 'EVALUATE' AND state = 'DEAD' AND attempt_count = 5"))
         .isEqualTo(1);
     assertThat(count("job_type = 'OPERATOR_ALERT'")).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("lease를 늘리면 만료 시각이 밀리고, 만료 뒤나 회수 뒤에는 늘리기와 결과 저장이 거부된다")
+  void renewLeaseAndSaveResult() {
+    store.enqueue("EVALUATE", "round:1200", "{}", T0);
+    JobLease lease = store.claim(TYPES).orElseThrow();
+
+    clock.set(T0.plus(Duration.ofMinutes(4)));
+    store.renewLease(lease);
+    clock.set(T0.plus(Duration.ofMinutes(8)));
+    assertThat(store.recoverExpired()).isEmpty();
+    store.saveResult(lease, "PARTIAL_FAILURE", "{\"failed\":1}");
+    assertThat(row(lease.id())).containsEntry("last_error_code", "PARTIAL_FAILURE");
+
+    clock.set(T0.plus(Duration.ofMinutes(10)));
+    assertThatThrownBy(() -> store.renewLease(lease)).isInstanceOf(LeaseLostException.class);
+    assertThatThrownBy(() -> store.saveResult(lease, "X", "{}"))
+        .isInstanceOf(LeaseLostException.class);
+    assertThat(store.recoverExpired()).hasSize(1);
+    assertThatThrownBy(() -> store.renewLease(lease)).isInstanceOf(LeaseLostException.class);
+    assertThat(row(lease.id())).containsEntry("last_error_code", "LEASE_EXPIRED");
+  }
+
+  @Test
+  @DisplayName("DEAD에서 다시 돌린 job이 또 DEAD가 되면 운영자 알림이 한 건 더 생기고, DEAD가 아닌 job은 되돌리지 않는다")
+  void restartedJobAlertsAgain() {
+    store.enqueue("EVALUATE", "round:1200", "{}", T0);
+    failUntilDead(T0);
+    assertThat(count("job_type = 'OPERATOR_ALERT'")).isEqualTo(1);
+
+    Instant later = T0.plus(Duration.ofHours(1));
+    assertThat(store.restartDead("EVALUATE", "round:1200", "{}", later)).isTrue();
+    assertThat(store.restartDead("EVALUATE", "round:1200", "{}", later)).isFalse();
+    failUntilDead(later);
+
+    assertThat(count("job_type = 'OPERATOR_ALERT'")).isEqualTo(2);
+    store.enqueue("EVALUATE", "round:1201", "{}", later);
+    assertThat(store.restartDead("EVALUATE", "round:1201", "{}", later)).isFalse();
+    assertThat(store.restartDead("EVALUATE", "missing", "{}", later)).isFalse();
+  }
+
+  @Test
+  @DisplayName("처리기가 lease를 잃은 뒤 실패하면 실행기는 실패를 남기지 못해도 예외 없이 끝나고 job은 회수를 기다린다")
+  void failureAfterLeaseLossDoesNotEscape() {
+    store.enqueue("EVALUATE", "round:1200", "{}", T0);
+    JobHandler slow =
+        new JobHandler() {
+          @Override
+          public String type() {
+            return "EVALUATE";
+          }
+
+          @Override
+          public JobStep step(JobLease lease, String cursorJson) {
+            clock.set(T0.plus(LEASE).plusSeconds(1));
+            throw new IllegalStateException("boom");
+          }
+        };
+    DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
+
+    assertThat(new JobRunner(store, List.of(slow), tm, clock).runOnce()).isEmpty();
+    assertThat(count("job_type = 'EVALUATE' AND state = 'RUNNING'")).isEqualTo(1);
+  }
+
+  private void failUntilDead(Instant start) {
+    Instant now = start;
+    for (int i = 1; i <= 5; i++) {
+      clock.set(now);
+      JobLease lease = store.claim(TYPES).orElseThrow();
+      store.fail(lease, "SOURCE_DOWN", now.plusSeconds(30));
+      now = now.plusSeconds(30);
+    }
   }
 
   private long count(String where) {

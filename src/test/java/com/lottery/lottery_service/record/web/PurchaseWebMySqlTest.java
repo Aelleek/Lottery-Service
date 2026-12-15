@@ -7,14 +7,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lottery.lottery_service.account.AccountStore;
 import com.lottery.lottery_service.auth.MemberPrincipal;
 import com.lottery.lottery_service.auth.OAuthProvider;
 import com.lottery.lottery_service.round.RoundStore;
 import com.lottery.lottery_service.round.domain.RoundSchedule;
 import com.lottery.lottery_service.support.MySqlContainerSupport;
+import com.lottery.lottery_service.support.OpenApiContract;
 import jakarta.servlet.http.Cookie;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -23,16 +22,20 @@ import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /** 회원 구매 등록 API와 명령 조회를 실제 보안 필터와 MySQL로 확인한다. */
 @SpringBootTest
 @AutoConfigureMockMvc
+@Import(OpenApiContract.Config.class)
 class PurchaseWebMySqlTest extends MySqlContainerSupport {
 
   private static final String DB = "purchase_web";
@@ -42,6 +45,7 @@ class PurchaseWebMySqlTest extends MySqlContainerSupport {
   @Autowired private RoundStore rounds;
   @Autowired private AccountStore accounts;
   @Autowired private ObjectMapper json;
+  @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
   @DynamicPropertySource
   static void database(DynamicPropertyRegistry registry) throws SQLException {
@@ -52,12 +56,13 @@ class PurchaseWebMySqlTest extends MySqlContainerSupport {
     registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
     registry.add("spring.flyway.enabled", () -> "true");
     registry.add("spring.session.jdbc.initialize-schema", () -> "never");
-    registry.add("lottery.api-v1.enabled", () -> "true");
     registry.add("server.servlet.session.cookie.name", () -> "__Host-lottery_session");
   }
 
   @Test
-  @DisplayName("회원이 구매 등록하면 항목별 결과를 주고, 명령 조회도 같은 결과다. 다른 회원은 404, 비회원은 401")
+  @DisplayName(
+      "회원이 구매 등록하면 항목별 결과를 주고, 명령 조회도 같은 결과다. 다른 회원은 404, 비회원은 401, "
+          + "낡은 버전 취소와 같은 키의 다른 본문은 409, 확정 실패한 명령 조회는 그 오류, 만료된 명령 조회는 410")
   void memberPurchaseAndOperation() throws Exception {
     Instant now = rounds.dbNow();
     rounds.register(
@@ -70,7 +75,7 @@ class PurchaseWebMySqlTest extends MySqlContainerSupport {
 
     MvcResult state =
         mvc.perform(get("/api/v1/session").with(oauth2Login().oauth2User(member))).andReturn();
-    String csrf = body(state).get("csrfToken").asText();
+    String csrf = body(state).get("csrfToken").asString();
     String setCookie = state.getResponse().getHeader("Set-Cookie");
     Cookie session =
         new Cookie(
@@ -87,7 +92,7 @@ class PurchaseWebMySqlTest extends MySqlContainerSupport {
                 .andExpect(status().isOk())
                 .andReturn())
             .get("token")
-            .asText();
+            .asString();
 
     MvcResult registered =
         mvc.perform(
@@ -108,7 +113,105 @@ class PurchaseWebMySqlTest extends MySqlContainerSupport {
             .andExpect(jsonPath("$.data.items[0].outcome").value("CREATED"))
             .andExpect(jsonPath("$.data.lateRegistration").value(false))
             .andReturn();
-    String operationId = body(registered).get("operationId").asText();
+    String operationId = body(registered).get("operationId").asString();
+
+    mvc.perform(
+            post("/api/v1/me/lotto/purchases")
+                .cookie(session)
+                .with(oauth2Login().oauth2User(member))
+                .header("X-CSRF-TOKEN", csrf)
+                .header("X-Command-Token", command)
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .contentType("application/json")
+                .content(
+                    "{\"round\":"
+                        + ROUND
+                        + ",\"entries\":[{\"clientItemId\":\"a\",\"numbers\":[1,2,3,4,5,6]},"
+                        + "{\"clientItemId\":\"b\",\"numbers\":[1,2,3,4,5,46]},"
+                        + "{\"clientItemId\":\"c\",\"numbers\":[1,1,2,3,4,5]}]}"))
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+        .andExpect(jsonPath("$.details.fieldErrors.length()").value(2))
+        .andExpect(jsonPath("$.details.fieldErrors[0].path").value("entries[1].numbers"))
+        .andExpect(jsonPath("$.details.fieldErrors[0].reason").value("INVALID_NUMBERS"))
+        .andExpect(jsonPath("$.details.fieldErrors[1].path").value("entries[2].numbers"))
+        .andExpect(
+            result ->
+                assertThat(
+                        result
+                            .getResponse()
+                            .getContentAsString()
+                            .replaceAll("\"requestId\":\"[^\"]*\"", ""))
+                    .doesNotContain("46"));
+    long recordsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM lotto_record", Long.class);
+    mvc.perform(
+            post("/api/v1/me/lotto/purchases")
+                .cookie(session)
+                .with(oauth2Login().oauth2User(member))
+                .header("X-CSRF-TOKEN", csrf)
+                .header("X-Command-Token", command)
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .contentType("application/json")
+                .content(
+                    "{\"round\":"
+                        + ROUND
+                        + ",\"entries\":[{\"clientItemId\":\"a\",\"numbers\":[1,2,3,4,5,46]},"
+                        + "{\"clientItemId\":\"b\",\"numbers\":null},"
+                        + "{\"clientItemId\":\"c\",\"numbers\":[13,14,15,16,17,18]}]}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.details.fieldErrors.length()").value(2))
+        .andExpect(jsonPath("$.details.fieldErrors[0].path").value("entries[0].numbers"))
+        .andExpect(jsonPath("$.details.fieldErrors[0].reason").value("INVALID_NUMBERS"))
+        .andExpect(jsonPath("$.details.fieldErrors[1].path").value("entries[1].numbers"))
+        .andExpect(jsonPath("$.details.fieldErrors[1].reason").value("REQUIRED"));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lotto_record", Long.class))
+        .isEqualTo(recordsBefore);
+    mvc.perform(
+            post("/api/v1/me/lotto/purchases")
+                .cookie(session)
+                .with(oauth2Login().oauth2User(member))
+                .header("X-CSRF-TOKEN", csrf)
+                .header("X-Command-Token", command)
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .contentType("application/json")
+                .content(
+                    "{\"round\":"
+                        + ROUND
+                        + ",\"entries\":[{\"clientItemId\":\"a\",\"numbers\":[1,2,3,4,5,6]},"
+                        + "{\"clientItemId\":\"a\",\"numbers\":[1,2,3,4,5,7]},"
+                        + "{\"numbers\":[1,2,3,4,5,8]}]}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.details.fieldErrors.length()").value(2))
+        .andExpect(jsonPath("$.details.fieldErrors[0].path").value("entries[1].clientItemId"))
+        .andExpect(jsonPath("$.details.fieldErrors[0].reason").value("DUPLICATE"))
+        .andExpect(jsonPath("$.details.fieldErrors[1].path").value("entries[2].clientItemId"))
+        .andExpect(jsonPath("$.details.fieldErrors[1].reason").value("REQUIRED"));
+    mvc.perform(
+            post("/api/v1/me/lotto/purchases")
+                .cookie(session)
+                .with(oauth2Login().oauth2User(member))
+                .header("X-CSRF-TOKEN", csrf)
+                .header("X-Command-Token", command)
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .contentType("application/json")
+                .content(
+                    "{\"round\":"
+                        + ROUND
+                        + ",\"entries\":[{\"clientItemId\":\""
+                        + "a".repeat(65)
+                        + "\",\"numbers\":[1,2,3,4,5,6]},{\"clientItemId\":\""
+                        + "b".repeat(64)
+                        + "\",\"numbers\":[1,2,3,4,5,7]},{\"numbers\":null}]}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.details.fieldErrors.length()").value(3))
+        .andExpect(jsonPath("$.details.fieldErrors[0].path").value("entries[0].clientItemId"))
+        .andExpect(jsonPath("$.details.fieldErrors[0].reason").value("TOO_LONG"))
+        .andExpect(jsonPath("$.details.fieldErrors[1].path").value("entries[2].clientItemId"))
+        .andExpect(jsonPath("$.details.fieldErrors[1].reason").value("REQUIRED"))
+        .andExpect(jsonPath("$.details.fieldErrors[2].path").value("entries[2].numbers"))
+        .andExpect(jsonPath("$.details.fieldErrors[2].reason").value("REQUIRED"));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lotto_record", Long.class))
+        .isEqualTo(recordsBefore);
 
     MvcResult found =
         mvc.perform(get("/api/v1/operations/" + operationId).with(oauth2Login().oauth2User(member)))
@@ -119,7 +222,7 @@ class PurchaseWebMySqlTest extends MySqlContainerSupport {
     mvc.perform(get("/api/v1/operations/" + operationId).with(oauth2Login().oauth2User(other)))
         .andExpect(status().isNotFound());
 
-    String recordId = body(registered).get("data").get("items").get(0).get("recordId").asText();
+    String recordId = body(registered).get("data").get("items").get(0).get("recordId").asString();
     String cancelToken =
         body(mvc.perform(
                     post("/api/v1/command-tokens")
@@ -130,7 +233,7 @@ class PurchaseWebMySqlTest extends MySqlContainerSupport {
                         .content("{\"operation\":\"CANCEL_PURCHASE\"}"))
                 .andReturn())
             .get("token")
-            .asText();
+            .asString();
     mvc.perform(
             post("/api/v1/me/lotto/records/" + recordId + "/cancel-purchase")
                 .cookie(session)
@@ -167,7 +270,7 @@ class PurchaseWebMySqlTest extends MySqlContainerSupport {
 
     MvcResult otherState =
         mvc.perform(get("/api/v1/session").with(oauth2Login().oauth2User(other))).andReturn();
-    String otherCsrf = body(otherState).get("csrfToken").asText();
+    String otherCsrf = body(otherState).get("csrfToken").asString();
     String otherCookie = otherState.getResponse().getHeader("Set-Cookie");
     Cookie otherSession =
         new Cookie(
@@ -183,8 +286,9 @@ class PurchaseWebMySqlTest extends MySqlContainerSupport {
                         .content("{\"operation\":\"CANCEL_PURCHASE\"}"))
                 .andReturn())
             .get("token")
-            .asText();
-    String secondRecord = body(registered).get("data").get("items").get(1).get("recordId").asText();
+            .asString();
+    String secondRecord =
+        body(registered).get("data").get("items").get(1).get("recordId").asString();
     mvc.perform(
             post("/api/v1/me/lotto/records/" + secondRecord + "/cancel-purchase")
                 .cookie(otherSession)
@@ -216,12 +320,66 @@ class PurchaseWebMySqlTest extends MySqlContainerSupport {
     mvc.perform(
             post("/api/v1/me/lotto/purchases")
                 .cookie(guest.getResponse().getCookie("__Host-lottery_guest"))
-                .header("X-CSRF-TOKEN", body(guest).get("csrfToken").asText())
+                .header("X-CSRF-TOKEN", body(guest).get("csrfToken").asString())
                 .header("X-Command-Token", command)
                 .header("Idempotency-Key", UUID.randomUUID().toString())
                 .contentType("application/json")
                 .content("{\"round\":" + ROUND + ",\"entries\":[]}"))
         .andExpect(status().isUnauthorized());
+    mvc.perform(
+            post("/api/v1/me/lotto/records/" + secondRecord + "/cancel-purchase")
+                .cookie(session)
+                .with(oauth2Login().oauth2User(member))
+                .header("X-CSRF-TOKEN", csrf)
+                .header("X-Command-Token", cancelToken)
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .contentType("application/json")
+                .content("{\"expectedVersion\":\"3\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("VERSION_CONFLICT"))
+        .andExpect(jsonPath("$.details.currentVersion").value("0"));
+    String purchaseKey = UUID.randomUUID().toString();
+    String extra =
+        "{\"round\":"
+            + ROUND
+            + ",\"entries\":[{\"clientItemId\":\"x\",\"numbers\":[20,21,22,23,24,25]}]}";
+    mvc.perform(
+            post("/api/v1/me/lotto/purchases")
+                .cookie(session)
+                .with(oauth2Login().oauth2User(member))
+                .header("X-CSRF-TOKEN", csrf)
+                .header("X-Command-Token", command)
+                .header("Idempotency-Key", purchaseKey)
+                .contentType("application/json")
+                .content(extra))
+        .andExpect(status().isOk());
+    mvc.perform(
+            post("/api/v1/me/lotto/purchases")
+                .cookie(session)
+                .with(oauth2Login().oauth2User(member))
+                .header("X-CSRF-TOKEN", csrf)
+                .header("X-Command-Token", command)
+                .header("Idempotency-Key", purchaseKey)
+                .contentType("application/json")
+                .content(extra.replace("25]", "26]")))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+
+    String failedCancel =
+        jdbc.queryForObject(
+            "SELECT BIN_TO_UUID(public_id) FROM command_operation"
+                + " WHERE operation = 'CANCEL_PURCHASE' AND state = 'FAILED'"
+                + " AND completion_code = 'VERSION_CONFLICT'",
+            String.class);
+    mvc.perform(get("/api/v1/operations/" + failedCancel).with(oauth2Login().oauth2User(member)))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("VERSION_CONFLICT"));
+    jdbc.update(
+        "UPDATE command_operation SET state = 'EXPIRED' WHERE public_id = UUID_TO_BIN(?)",
+        operationId);
+    mvc.perform(get("/api/v1/operations/" + operationId).with(oauth2Login().oauth2User(member)))
+        .andExpect(status().isGone())
+        .andExpect(jsonPath("$.code").value("COMMAND_EXPIRED"));
   }
 
   private JsonNode body(MvcResult result) throws Exception {

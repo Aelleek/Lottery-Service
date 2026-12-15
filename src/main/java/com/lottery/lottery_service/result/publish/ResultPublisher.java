@@ -2,17 +2,20 @@ package com.lottery.lottery_service.result.publish;
 
 import static com.lottery.lottery_service.common.db.DbValues.bytes;
 
+import com.lottery.lottery_service.common.db.RetryingTransactionTemplate;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.common.error.ErrorDetails;
 import com.lottery.lottery_service.common.job.JobStore;
 import com.lottery.lottery_service.result.domain.WinningNumbers;
 import com.lottery.lottery_service.result.source.OfficialDraw;
+import com.lottery.lottery_service.result.source.RankPrize;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -47,15 +50,15 @@ public class ResultPublisher {
       PrizeProperties prizes,
       Clock clock) {
     this.jdbc = jdbc;
-    this.tx = new TransactionTemplate(transactionManager);
+    this.tx = new RetryingTransactionTemplate(transactionManager);
     this.jobs = jobs;
     this.prizes = prizes;
     this.clock = clock;
   }
 
   /**
-   * 결과 API에서 받은 결과를 처리한다. 처음이면 게시하고, 같으면 그대로 두고(직접 등록 게시본이면 API 확인 표시), 다르면 격리한다. 이미 격리한 결과와 같으면 받은
-   * 시각만 갱신한다.
+   * 결과 API에서 받은 결과를 처리한다. 처음이면 게시하고, 같으면 그대로 두고(직접 등록 게시본이면 API 확인 표시), 다르면 격리하고 그 회차의 보관 정리를
+   * 보류한다(04 5절). 이미 격리한 결과와 같으면 받은 시각만 갱신한다.
    */
   public ReceiveOutcome receive(OfficialDraw draw) {
     return tx.execute(status -> receiveLocked(draw));
@@ -66,25 +69,29 @@ public class ResultPublisher {
     Object publishedId = round.get("published_result_id");
     if (publishedId == null) {
       long id = insertResult(draw.roundNo(), draw.winning(), draw, "VERIFIED", "API", null);
-      insertPrizes(id, draw.firstPrizePerGame(), draw.firstWinnerCount());
+      insertPrizes(id, draw);
       publish(draw.roundNo(), id, null);
       return ReceiveOutcome.PUBLISHED;
     }
     long published = ((Number) publishedId).longValue();
     Map<String, Object> current =
         jdbc.queryForMap(
-            "SELECT semantic_hash, source, api_confirmed_at FROM draw_result WHERE id = ?",
+            "SELECT semantic_hash, source, api_confirmed_at, numbers_key, bonus_number"
+                + " FROM draw_result WHERE id = ?",
             published);
     if (MessageDigest.isEqual((byte[]) current.get("semantic_hash"), draw.semanticHash())) {
       if ("MANUAL".equals(current.get("source")) && current.get("api_confirmed_at") == null) {
         jdbc.update("UPDATE draw_result SET api_confirmed_at = NOW(6) WHERE id = ?", published);
       }
-      jdbc.update(
-          "UPDATE draw_prize SET prize_per_game = COALESCE(prize_per_game, ?),"
-              + " winner_count = COALESCE(winner_count, ?) WHERE result_id = ? AND rank_no = 1",
-          draw.firstPrizePerGame(),
-          draw.firstWinnerCount(),
-          published);
+      for (RankPrize prize : draw.upperPrizes()) {
+        jdbc.update(
+            "UPDATE draw_prize SET prize_per_game = COALESCE(prize_per_game, ?),"
+                + " winner_count = COALESCE(winner_count, ?) WHERE result_id = ? AND rank_no = ?",
+            prize.prizePerGame(),
+            prize.winnerCount(),
+            published,
+            prize.rank());
+      }
       return ReceiveOutcome.SAME_AS_PUBLISHED;
     }
     List<Long> quarantined =
@@ -99,7 +106,8 @@ public class ResultPublisher {
       return ReceiveOutcome.ALREADY_QUARANTINED;
     }
     long id = insertResult(draw.roundNo(), draw.winning(), draw, "QUARANTINED", "API", null);
-    insertPrizes(id, draw.firstPrizePerGame(), draw.firstWinnerCount());
+    insertPrizes(id, draw);
+    jdbc.update("UPDATE lotto_round SET cleanup_held = TRUE WHERE round_no = ?", draw.roundNo());
     jobs.enqueue(
         JobStore.OPERATOR_ALERT,
         "result-quarantined:" + id,
@@ -107,9 +115,22 @@ public class ResultPublisher {
             + draw.roundNo()
             + ",\"resultId\":"
             + id
+            + ",\"changed\":"
+            + changedFields(current, draw)
             + "}",
         clock.instant());
     return ReceiveOutcome.QUARANTINED;
+  }
+
+  private static String changedFields(Map<String, Object> published, OfficialDraw draw) {
+    List<String> changed = new ArrayList<>();
+    if (!draw.winning().main().key().equals(published.get("numbers_key"))) {
+      changed.add("\"NUMBERS\"");
+    }
+    if (draw.winning().bonus().value() != ((Number) published.get("bonus_number")).intValue()) {
+      changed.add("\"BONUS\"");
+    }
+    return "[" + String.join(",", changed) + "]";
   }
 
   /**
@@ -139,7 +160,7 @@ public class ResultPublisher {
             throw new BusinessException(ErrorCode.DRAW_NOT_FINISHED, "추첨 전입니다.");
           }
           long id = insertResult(roundNo, winning, null, "VERIFIED", "MANUAL", adminMemberId);
-          insertPrizes(id, null, null);
+          insertPrizes(id, null);
           publish(roundNo, id, null);
           jobs.enqueue(
               JobStore.OPERATOR_ALERT,
@@ -151,7 +172,8 @@ public class ResultPublisher {
   }
 
   /**
-   * 격리한 결과를 새 게시본으로 승인한다. 이전 게시본은 SUPERSEDED가 되고 그 판정 job에 취소를 요청한다. 권한·사유·감사는 호출한 쪽에서 한다.
+   * 격리한 결과를 새 게시본으로 승인한다. 이전 게시본은 SUPERSEDED가 되고 그 판정 job에 취소를 요청한다. 남은 격리 결과가 없으면 정리 보류를 푼다.
+   * 권한·사유·감사는 호출한 쪽에서 한다.
    *
    * @throws BusinessException 격리된 결과가 아니면 {@code NOT_FOUND}, 게시 버전이 다르면 {@code VERSION_CONFLICT}
    */
@@ -183,10 +205,58 @@ public class ResultPublisher {
             jdbc.update("UPDATE draw_result SET state = 'SUPERSEDED' WHERE id = ?", previous);
           }
           jdbc.update(
-              "UPDATE draw_result SET state = 'VERIFIED', published_at = NOW(6) WHERE id = ?",
+              "UPDATE draw_result SET state = 'VERIFIED', published_at = ? WHERE id = ?",
+              now(),
               resultId);
           publish(roundNo, resultId, previous);
+          releaseCleanupHold(roundNo);
         });
+  }
+
+  /**
+   * 승인하지 않을 격리 결과를 지운다(서버 관리 명령 전용, 07 7절). 결과 API가 잠깐 틀린 값을 줬다가 다시 맞는 값을 줄 때처럼, 게시본으로 바꿀 이유가 없는
+   * 격리를 끝낸다. 남은 격리가 없으면 정리 보류를 푼다. 같은 트랜잭션에 운영자 알림 job을 등록한다.
+   *
+   * @param publicId 격리 결과의 외부 ID
+   * @return 회차
+   * @throws BusinessException 격리된 결과가 아니면 {@code NOT_FOUND}
+   */
+  public int rejectQuarantined(UUID publicId) {
+    return tx.execute(
+        status -> {
+          List<Map<String, Object>> rows =
+              jdbc.queryForList(
+                  "SELECT id, round_no FROM draw_result WHERE public_id = ?"
+                      + " AND state = 'QUARANTINED'",
+                  (Object) bytes(publicId));
+          if (rows.isEmpty()) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "요청한 내용을 찾을 수 없습니다.");
+          }
+          long id = ((Number) rows.get(0).get("id")).longValue();
+          int roundNo = ((Number) rows.get(0).get("round_no")).intValue();
+          lockRound(roundNo);
+          jdbc.update("DELETE FROM draw_prize WHERE result_id = ?", id);
+          int deleted =
+              jdbc.update("DELETE FROM draw_result WHERE id = ? AND state = 'QUARANTINED'", id);
+          if (deleted == 0) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "요청한 내용을 찾을 수 없습니다.");
+          }
+          releaseCleanupHold(roundNo);
+          jobs.enqueue(
+              JobStore.OPERATOR_ALERT,
+              "result-rejected:" + id,
+              "{\"kind\":\"RESULT_QUARANTINE_REJECTED\",\"roundNo\":" + roundNo + "}",
+              clock.instant());
+          return roundNo;
+        });
+  }
+
+  private void releaseCleanupHold(int roundNo) {
+    jdbc.update(
+        "UPDATE lotto_round SET cleanup_held = FALSE WHERE round_no = ? AND NOT EXISTS"
+            + " (SELECT 1 FROM draw_result WHERE round_no = ? AND state = 'QUARANTINED')",
+        roundNo,
+        roundNo);
   }
 
   private void publish(int roundNo, long resultId, Long previous) {
@@ -227,9 +297,7 @@ public class ResultPublisher {
     jdbc.update(
         "INSERT INTO draw_result (public_id, round_no, revision, numbers_key, bonus_number,"
             + " semantic_hash, source_hash, state, source, registered_by_member_id, fetched_at,"
-            + " published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(6), "
-            + ("VERIFIED".equals(state) ? "NOW(6)" : "NULL")
-            + ")",
+            + " published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         bytes(publicId),
         roundNo,
         revision,
@@ -239,16 +307,18 @@ public class ResultPublisher {
         semantic.sourceHash(),
         state,
         source,
-        adminMemberId);
+        adminMemberId,
+        now(),
+        "VERIFIED".equals(state) ? now() : null);
     return jdbc.queryForObject(
         "SELECT id FROM draw_result WHERE public_id = ?", Long.class, bytes(publicId));
   }
 
-  private void insertPrizes(long resultId, Long firstPrize, Long firstWinners) {
+  private void insertPrizes(long resultId, OfficialDraw draw) {
     Object[][] rows = {
-      {1, firstPrize, firstWinners},
-      {2, null, null},
-      {3, null, null},
+      upper(draw, 1),
+      upper(draw, 2),
+      upper(draw, 3),
       {4, prizes.fourth(), null},
       {5, prizes.fifth(), null}
     };
@@ -261,6 +331,14 @@ public class ResultPublisher {
           r[1],
           r[2]);
     }
+  }
+
+  private static Object[] upper(OfficialDraw draw, int rank) {
+    if (draw == null) {
+      return new Object[] {rank, null, null};
+    }
+    RankPrize prize = draw.prize(rank);
+    return new Object[] {rank, prize.prizePerGame(), prize.winnerCount()};
   }
 
   private Map<String, Object> lockRound(int roundNo) {

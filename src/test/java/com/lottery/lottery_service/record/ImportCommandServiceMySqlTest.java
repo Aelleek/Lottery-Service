@@ -17,7 +17,6 @@ import com.lottery.lottery_service.common.job.JobProperties;
 import com.lottery.lottery_service.common.job.JobRunner;
 import com.lottery.lottery_service.common.job.JobStore;
 import com.lottery.lottery_service.common.number.LottoNumbers;
-import com.lottery.lottery_service.recommendation.CommandInProgressException;
 import com.lottery.lottery_service.round.RoundStore;
 import com.lottery.lottery_service.round.domain.RoundSchedule;
 import com.lottery.lottery_service.support.MutableClock;
@@ -110,7 +109,8 @@ class ImportCommandServiceMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("시작하면 명령은 끝나고 job이 돌기 전 조회는 처리 중, 돈 뒤에는 만든 수·합친 수를 준다. 다시 시작해도 job은 하나다")
+  @DisplayName(
+      "시작하면 명령은 끝나고 job이 돌기 전 조회는 처리 중(200 PROCESSING), 돈 뒤에는 만든 수·합친 수를 준다. 다시 시작해도 job은 하나다")
   void startAndPoll() {
     String token =
         codec.issue(member.subjectPublicId(), ImportCommandService.OPERATION, null, null);
@@ -119,8 +119,8 @@ class ImportCommandServiceMySqlTest extends MySqlContainerSupport {
             member.subjectId(), member.subjectPublicId(), token, UUID.randomUUID(), claimPublicId);
     OperationQuery query = new OperationQuery(jdbc, List.of(imports));
 
-    assertThatThrownBy(() -> query.find(member.subjectId(), operation))
-        .isInstanceOf(CommandInProgressException.class);
+    assertThat(query.find(member.subjectId(), operation))
+        .isEqualTo(new OperationQuery.Outcome.Processing(operation));
 
     new JobRunner(jobs, List.of(handler), tm, clock).runOnce();
     OperationQuery.Outcome done = query.find(member.subjectId(), operation);
@@ -137,6 +137,41 @@ class ImportCommandServiceMySqlTest extends MySqlContainerSupport {
             jdbc.queryForObject(
                 "SELECT COUNT(*) FROM job WHERE job_type = 'HISTORY_IMPORT'", Long.class))
         .isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT state FROM job WHERE job_type = 'HISTORY_IMPORT'", String.class))
+        .isEqualTo("SUCCEEDED");
+  }
+
+  @Test
+  @DisplayName("마감 뒤 회차 목록은 만든 기록마다 만든 시각으로 판단해, 마지막 묶음이 마감 뒤에 끝나도 마감 전에 만든 기록의 회차는 넣지 않는다")
+  void lateRoundsUseCreatedTime() {
+    jdbc.update("DELETE FROM lotto_record WHERE owner_subject_id = ?", member.subjectId());
+    String token =
+        codec.issue(member.subjectPublicId(), ImportCommandService.OPERATION, null, null);
+    UUID operation =
+        imports.start(
+            member.subjectId(), member.subjectPublicId(), token, UUID.randomUUID(), claimPublicId);
+    new JobRunner(jobs, List.of(handler), tm, clock).runOnce();
+    jdbc.update("UPDATE subject_claim SET imported_at = NOW(6) + INTERVAL 2 HOUR");
+    jdbc.update(
+        "UPDATE lotto_round SET sales_close_at = NOW(6) + INTERVAL 1 HOUR, cutoff_close_at = NULL"
+            + " WHERE round_no = ?",
+        OPEN);
+    OperationQuery query = new OperationQuery(jdbc, List.of(imports));
+
+    assertThat(late(query, operation)).isEmpty();
+
+    jdbc.update(
+        "UPDATE lotto_round SET sales_close_at = NOW(6) - INTERVAL 1 HOUR WHERE round_no = ?",
+        OPEN);
+    assertThat(late(query, operation)).containsExactly(OPEN);
+  }
+
+  private List<Integer> late(OperationQuery query, UUID operation) {
+    return ((ImportCommandService.ImportResult)
+            ((OperationQuery.Outcome.Done) query.find(member.subjectId(), operation)).data())
+        .lateImportRounds();
   }
 
   @Test
@@ -158,7 +193,45 @@ class ImportCommandServiceMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("다른 회원의 귀속이나 없는 귀속은 NOT_FOUND이고 job을 만들지 않는다")
+  @DisplayName("가져오기 job이 DEAD로 끝난 뒤 다시 시작하면 같은 job을 처음부터 다시 실행한다")
+  void restartAfterDeadJob() {
+    String token =
+        codec.issue(member.subjectPublicId(), ImportCommandService.OPERATION, null, null);
+    imports.start(
+        member.subjectId(), member.subjectPublicId(), token, UUID.randomUUID(), claimPublicId);
+    jdbc.update(
+        "UPDATE job SET state = 'DEAD', attempt_count = 5, last_error_code = 'X',"
+            + " cursor_json = '{\"lastSourceId\":9}', finished_at = NOW(6)"
+            + " WHERE job_type = 'HISTORY_IMPORT'");
+
+    UUID retry =
+        imports.start(
+            member.subjectId(), member.subjectPublicId(), token, UUID.randomUUID(), claimPublicId);
+
+    assertThat(
+            jdbc.queryForMap(
+                "SELECT state, attempt_count, last_error_code, cursor_json, finished_at FROM job"
+                    + " WHERE job_type = 'HISTORY_IMPORT'"))
+        .containsEntry("state", "READY")
+        .containsEntry("attempt_count", 0)
+        .containsEntry("last_error_code", null)
+        .containsEntry("cursor_json", null)
+        .containsEntry("finished_at", null);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job", Long.class)).isEqualTo(1);
+    OperationQuery query = new OperationQuery(jdbc, List.of(imports));
+    assertThat(query.find(member.subjectId(), retry))
+        .isEqualTo(new OperationQuery.Outcome.Processing(retry));
+
+    new JobRunner(jobs, List.of(handler), tm, clock).runOnce();
+    OperationQuery.Outcome done = query.find(member.subjectId(), retry);
+    assertThat(
+            ((ImportCommandService.ImportResult) ((OperationQuery.Outcome.Done) done).data())
+                .outcome())
+        .isEqualTo("COMPLETE");
+  }
+
+  @Test
+  @DisplayName("다른 회원의 귀속이나 없는 귀속은 NOT_FOUND이고 job을 만들지 않으며, 명령은 확정 실패로 남는다")
   void otherClaimNotFound() {
     MemberLogin other = new AccountStore(jdbc, tm, clock).login(OAuthProvider.KAKAO, "other");
     String token = codec.issue(other.subjectPublicId(), ImportCommandService.OPERATION, null, null);
@@ -172,6 +245,12 @@ class ImportCommandServiceMySqlTest extends MySqlContainerSupport {
               BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(ErrorCode.NOT_FOUND));
     }
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job", Long.class)).isZero();
+    assertThat(
+            jdbc.queryForList(
+                "SELECT CONCAT(state, ':', completion_code) FROM command_operation WHERE subject_id = ?",
+                String.class,
+                other.subjectId()))
+        .containsExactly("FAILED:NOT_FOUND", "FAILED:NOT_FOUND");
   }
 
   private void guestRecord(String key) {

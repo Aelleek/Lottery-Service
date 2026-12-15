@@ -3,6 +3,7 @@ package com.lottery.lottery_service.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.lottery.lottery_service.account.AccountStore;
+import com.lottery.lottery_service.account.ClaimResult;
 import com.lottery.lottery_service.account.GuestCookieProperties;
 import com.lottery.lottery_service.account.GuestCredential;
 import com.lottery.lottery_service.account.GuestCredentialStore;
@@ -98,6 +99,62 @@ class LoginSuccessHandlerMySqlTest extends MySqlContainerSupport {
 
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM subject_claim", Long.class)).isZero();
     assertThat(response.getRedirectedUrl()).isEqualTo("/");
+    Instant loggedInAt = clock.instant();
+    assertThat(
+            SessionLifetime.expired(
+                request.getSession(false), loggedInAt.plus(SessionLifetime.MAX).minusSeconds(1)))
+        .isFalse();
+    assertThat(
+            SessionLifetime.expired(
+                request.getSession(false), loggedInAt.plus(SessionLifetime.MAX)))
+        .isTrue();
+  }
+
+  @Test
+  @DisplayName("귀속 중 예외가 나면 로그인은 끝내고 비회원 쿠키는 지우지 않는다")
+  void keepsGuestCookieWhenClaimFails() throws Exception {
+    GuestCredential guest = credentials.issue();
+    MemberLogin login = accounts.login(OAuthProvider.NAVER, "naver-4");
+    DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
+    SubjectClaimStore failing =
+        new SubjectClaimStore(jdbc, tm, clock) {
+          @Override
+          public ClaimResult claim(long guestSubjectId, long memberSubjectId) {
+            throw new IllegalStateException("db down");
+          }
+        };
+    GuestIssueService issuer =
+        new GuestIssueService(
+            credentials, new GuestIssueRateLimiter(clock), clock, GuestCookieProperties.defaults());
+    LoginSuccessHandler failingHandler =
+        new LoginSuccessHandler(credentials, issuer, failing, clock);
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/login/oauth2/code/naver");
+    request.setCookies(new Cookie("__Host-lottery_guest", guest.token()));
+    MockHttpServletResponse response = new MockHttpServletResponse();
+
+    failingHandler.onAuthenticationSuccess(request, response, auth(login));
+
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM subject_claim", Long.class)).isZero();
+    assertThat(response.getHeaders("Set-Cookie"))
+        .noneMatch(c -> c.startsWith("__Host-lottery_guest="));
+    assertThat(response.getRedirectedUrl()).isEqualTo("/");
+  }
+
+  @Test
+  @DisplayName("같은 브라우저 세션에서 새로 로그인하면 이전 로그인의 관리자 세션과 재인증 시각을 이어 쓰지 않는다")
+  void freshLoginClearsAdminSessionAndReauth() throws Exception {
+    MemberLogin login = accounts.login(OAuthProvider.NAVER, "naver-3");
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/login/oauth2/code/naver");
+    com.lottery.lottery_service.admin.AdminSession.start(request.getSession(), clock.instant());
+    request.getSession().setAttribute(Reauthentication.COMPLETED_AT, clock.instant());
+
+    handler.onAuthenticationSuccess(request, new MockHttpServletResponse(), auth(login));
+
+    assertThat(
+            com.lottery.lottery_service.admin.AdminSession.touch(
+                request.getSession(false), clock.instant()))
+        .isFalse();
+    assertThat(request.getSession(false).getAttribute(Reauthentication.COMPLETED_AT)).isNull();
   }
 
   private static OAuth2AuthenticationToken auth(MemberLogin login) {

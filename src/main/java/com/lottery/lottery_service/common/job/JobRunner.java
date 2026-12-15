@@ -1,5 +1,7 @@
 package com.lottery.lottery_service.common.job;
 
+import com.lottery.lottery_service.common.db.RetryingTransactionTemplate;
+import com.lottery.lottery_service.common.error.ExceptionLogs;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -37,7 +39,7 @@ public class JobRunner {
     this.jobs = jobs;
     this.handlers =
         handlers.stream().collect(Collectors.toMap(JobHandler::type, Function.identity()));
-    this.tx = new TransactionTemplate(transactionManager);
+    this.tx = new RetryingTransactionTemplate(transactionManager);
     this.clock = clock;
   }
 
@@ -76,9 +78,14 @@ public class JobRunner {
       log.warn("job lease lost id={}", lease.id());
       return Optional.empty();
     } catch (RuntimeException e) {
-      log.warn("job failed id={} type={}", lease.id(), lease.type(), e);
-      return Optional.of(
-          jobs.fail(lease, e.getClass().getSimpleName(), clock.instant().plus(RETRY_DELAY)));
+      ExceptionLogs.warn(log, "job failed id={} type={}", e, lease.id(), lease.type());
+      try {
+        return Optional.of(
+            jobs.fail(lease, e.getClass().getSimpleName(), clock.instant().plus(RETRY_DELAY)));
+      } catch (LeaseLostException lost) {
+        log.warn("job lease lost before recording failure id={}", lease.id());
+        return Optional.empty();
+      }
     }
   }
 

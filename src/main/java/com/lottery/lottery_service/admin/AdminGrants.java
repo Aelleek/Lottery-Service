@@ -18,8 +18,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 관리자 권한 부여·회수와 다중 요소 인증 초기화(C-33). 첫 ADMIN은 서버 관리 명령({@link #grantByCommand})으로, 그 뒤에는 ADMIN이 사유와
- * 함께 한다. 성공은 같은 트랜잭션에, 거부는 따로 감사 기록에 남긴다. 자기 자신의 역할 변경·권한 회수·인증 초기화는 받지 않는다(마지막 ADMIN이 스스로 잠기는 것을
- * 막는다). 그럴 때는 관리 명령을 쓴다.
+ * 함께 한다. 성공은 같은 트랜잭션에, 거부는 따로 감사 기록에 남긴다. 관리 명령의 거부는 감사에 남기지 않고 종료 코드와 서버 로그로만 남는다. 자기 자신의 역할 변경·권한
+ * 회수·인증 초기화는 받지 않는다(마지막 ADMIN이 스스로 잠기는 것을 막는다). 그럴 때는 관리 명령을 쓴다.
  */
 @Component
 public class AdminGrants {
@@ -63,9 +63,42 @@ public class AdminGrants {
     tx.executeWithoutResult(
         status -> {
           long target = activeMember(memberPublicId);
+          String before = currentRole(target);
           upsertGrant(target, role, null);
-          audit.record(event(target, "ADMIN_GRANT_BY_COMMAND", target, reason, role));
+          audit.record(event(target, "ADMIN_GRANT_BY_COMMAND", target, reason, role, before));
           alert("ADMIN_GRANT_BY_COMMAND", role);
+        });
+  }
+
+  /**
+   * 서버 관리 명령으로 권한을 회수한다. ADMIN이 한 명뿐이거나 그 계정을 믿을 수 없을 때 쓴다(C-33, 07 7절 2번). 감사 기록의 행위자는 대상 회원이다.
+   *
+   * @throws BusinessException 대상 회원이 없거나 ACTIVE가 아니거나 권한이 없으면 {@code NOT_FOUND}
+   */
+  public void revokeByCommand(UUID memberPublicId, String reason) {
+    byCommand(memberPublicId, reason, "ADMIN_REVOKE_BY_COMMAND", this::revokeRow);
+  }
+
+  /**
+   * 서버 관리 명령으로 다중 요소 인증을 초기화한다. ADMIN이 한 명뿐인데 기기를 잃었거나 복구 코드를 다 썼을 때 쓴다(C-33). 감사 기록의 행위자는 대상 회원이다.
+   *
+   * @throws BusinessException 대상 회원이 없거나 ACTIVE가 아니거나 권한이 없으면 {@code NOT_FOUND}
+   */
+  public void resetMfaByCommand(UUID memberPublicId, String reason) {
+    byCommand(
+        memberPublicId, reason, "ADMIN_MFA_RESET_BY_COMMAND", t -> requireChanged(mfa.reset(t)));
+  }
+
+  private void byCommand(UUID memberPublicId, String reason, String action, LongConsumer apply) {
+    requireReason(reason);
+    tx.executeWithoutResult(
+        status -> {
+          long target = activeMember(memberPublicId);
+          String before = currentRole(target);
+          AdminRole shown = roleOf(target);
+          apply.accept(target);
+          audit.record(event(target, action, target, reason, null, before));
+          alert(action, shown);
         });
   }
 
@@ -83,19 +116,7 @@ public class AdminGrants {
 
   /** ADMIN이 다른 관리자의 권한을 회수한다. 자기 자신은 회수할 수 없다. */
   public void revoke(long actorMemberId, UUID memberPublicId, String reason) {
-    change(
-        actorMemberId,
-        memberPublicId,
-        reason,
-        "ADMIN_REVOKE",
-        true,
-        target ->
-            requireChanged(
-                jdbc.update(
-                    "UPDATE admin_grant SET revoked_at = ? WHERE member_id = ? AND revoked_at IS NULL",
-                    utc(clock.instant()),
-                    target)),
-        null);
+    change(actorMemberId, memberPublicId, reason, "ADMIN_REVOKE", true, this::revokeRow, null);
   }
 
   /** ADMIN이 다른 관리자의 다중 요소 인증을 초기화한다(기기 분실, 복구 코드 소진). 자기 자신은 할 수 없다. */
@@ -127,9 +148,11 @@ public class AdminGrants {
             if (notSelf && target == actor) {
               throw new BusinessException(ErrorCode.FORBIDDEN, "자기 자신에게는 할 수 없습니다.");
             }
+            String before = currentRole(target);
+            AdminRole shown = role != null ? role : roleOf(target);
             apply.accept(target);
-            audit.record(event(actor, action, target, reason, role));
-            alert(action, role);
+            audit.record(event(actor, action, target, reason, role, before));
+            alert(action, shown);
           });
     } catch (BusinessException e) {
       audit.recordIndependently(
@@ -146,7 +169,7 @@ public class AdminGrants {
     }
   }
 
-  /** 운영자에게 사건 종류와 역할만 알린다(07 2.1). 회원 ID와 사유는 넣지 않는다. */
+  /** 운영자에게 사건 종류와 역할만 알린다(07 2.1). 회원 ID와 사유는 넣지 않는다. 역할은 부여면 새 역할, 회수·2차 인증 초기화면 바꾸기 전 역할이다. */
   private void alert(String action, AdminRole role) {
     jobs.enqueue(
         JobStore.OPERATOR_ALERT,
@@ -157,6 +180,14 @@ public class AdminGrants {
             + (role == null ? "null" : "\"" + role.name() + "\"")
             + "}",
         clock.instant());
+  }
+
+  private void revokeRow(long target) {
+    requireChanged(
+        jdbc.update(
+            "UPDATE admin_grant SET revoked_at = ? WHERE member_id = ? AND revoked_at IS NULL",
+            utc(clock.instant()),
+            target));
   }
 
   private static void requireChanged(int rows) {
@@ -171,11 +202,19 @@ public class AdminGrants {
     }
   }
 
+  /** 권한을 주거나 바꾼다. 회수된 권한을 다시 주면 이전 2차 인증 등록을 지워 새로 등록하게 한다. */
   private void upsertGrant(long target, AdminRole role, Long grantedBy) {
     jdbc.update(
         "INSERT INTO admin_grant (member_id, role, granted_at, granted_by_member_id)"
-            + " VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE role = VALUES(role),"
-            + " granted_at = VALUES(granted_at), granted_by_member_id ="
+            + " VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE"
+            + " mfa_secret = IF(revoked_at IS NULL, mfa_secret, NULL),"
+            + " mfa_key_version = IF(revoked_at IS NULL, mfa_key_version, NULL),"
+            + " mfa_enrolled_at = IF(revoked_at IS NULL, mfa_enrolled_at, NULL),"
+            + " mfa_last_step = IF(revoked_at IS NULL, mfa_last_step, NULL),"
+            + " mfa_failed_count = IF(revoked_at IS NULL, mfa_failed_count, 0),"
+            + " mfa_locked_until = IF(revoked_at IS NULL, mfa_locked_until, NULL),"
+            + " mfa_recovery_hashes = IF(revoked_at IS NULL, mfa_recovery_hashes, NULL),"
+            + " role = VALUES(role), granted_at = VALUES(granted_at), granted_by_member_id ="
             + " VALUES(granted_by_member_id), revoked_at = NULL",
         target,
         role.name(),
@@ -195,17 +234,37 @@ public class AdminGrants {
     return found.get(0);
   }
 
+  /** 감사 기록. 대상 키는 거절 기록과 같은 회원 공개 ID이고, 바꾸기 전 역할(회수됐으면 null)을 남긴다. */
   private AdminAuditEvent event(
-      long actor, String action, long target, String reason, AdminRole role) {
+      long actor, String action, long target, String reason, AdminRole role, String before) {
     String after = role == null ? null : "{\"role\":\"" + role.name() + "\"}";
     return new AdminAuditEvent(
         actor,
         action,
         TARGET,
-        Long.toString(target),
+        jdbc.queryForObject(
+            "SELECT BIN_TO_UUID(public_id) FROM member WHERE id = ?", String.class, target),
         reason,
-        null,
+        before,
         after,
         AdminAuditOutcome.SUCCEEDED);
+  }
+
+  private AdminRole roleOf(long target) {
+    List<String> roles =
+        jdbc.queryForList(
+            "SELECT role FROM admin_grant WHERE member_id = ? AND revoked_at IS NULL",
+            String.class,
+            target);
+    return roles.isEmpty() ? null : AdminRole.valueOf(roles.get(0));
+  }
+
+  private String currentRole(long target) {
+    List<String> roles =
+        jdbc.queryForList(
+            "SELECT role FROM admin_grant WHERE member_id = ? AND revoked_at IS NULL FOR UPDATE",
+            String.class,
+            target);
+    return roles.isEmpty() ? null : "{\"role\":\"" + roles.get(0) + "\"}";
   }
 }

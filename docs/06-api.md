@@ -12,7 +12,8 @@
 - 명령 응답은 `operationId, status, data, serverTime`이다. 오류는 `code, message, retryable, requestId, details`다. `details`에는 입력 위치나 재시도 시각 같은 안전한 정보만 넣는다.
 - 오류 코드 목록과 뜻은 openapi의 `Error.code`에 있다 **[미확인]**. 화면은 `message`가 아니라 `code`로 동작을 나눈다.
 - 다른 회원의 자원은 존재 여부도 알 수 없게 404로 답한다.
-- 조회 실패를 빈 목록으로 바꾸지 않는다. 429와 503에는 `Retry-After`를 준다. 브라우저는 입력 내용을 유지한다.
+- 형식이 틀린 경로의 자원 ID(예: UUID 자리에 35자)도 "없거나 본인 것이 아님"과 같이 404로 답한다. 회차처럼 자원 ID가 아닌 값의 형식 오류는 400 `VALIDATION_FAILED`다.
+- 조회 실패를 빈 목록으로 바꾸지 않는다. 429와 503에는 `Retry-After`를 준다. 다시 시도할 시각을 알면(요청 한도, 재발급 간격, 생성 중, 관리자 2차 인증 잠금 등) 그 시각까지의 초를 준다. 관리자 2차 인증 잠금은 `retryable: false`(같은 입력을 자동으로 다시 보내지 않음)지만 풀리는 시각이 있어 준다. 시각을 모르고 다시 시도할 수 있으면 종류별 기본값을 준다: 계산 지연(`GENERATION_TIMEOUT`) 2초, 일정 미확인(`SCHEDULE_UNAVAILABLE`) 60초, 그 밖의 일시 오류와 관리자 명령 처리 중 5초(초기 설정값). 시각도 없고 다시 시도할 수도 없는 429(인증 코드 시도 초과는 새 코드를 받아야 함)에는 주지 않는다. 브라우저는 입력 내용을 유지한다.
 
 ### 1.1 같은 요청의 반복
 
@@ -38,17 +39,18 @@
 | `POST /command-tokens` | 명령 토큰 발급 | 허용되지 않은 명령 403. 발급 자체는 업무 실행이 아니다 |
 | `POST /lotto/recommendations` | 5세트 추천. 넣을 번호·뺄 번호는 비우면 기본 추천 | 409 회차 변경·후보 부족, 422 조건 오류, 429 생성 중·간격, 503 계산 지연 |
 | `GET /guest/lotto/records` | 비회원의 보존 중인 본인 추천 | 회원 API와 같은 회차·페이지 규칙. 귀속된 뒤에는 비회원 자격으로 회원 자료를 볼 수 없다 |
-| `GET /operations/{id}` | 이전 명령의 처리 결과 | 404 타인, 410 원본 만료 |
+| `GET /operations/{id}` | 이전 명령의 처리 결과 | 404 타인, 멱등 기록 보관 기간([02 8](02-policies.md#8-보관과-삭제))이 지난 명령도 404. 410은 멱등 기록은 있는데 원본 응답 기한이 지났을 때 |
 | `GET /me/lotto/records` | 내 기록. 회차·구매 여부·등수 필터, 10개씩 cursor | 아래 2.1 |
 | `POST /me/lotto/purchases` | 구매 등록. 한 회차, 최대 100세트 | 전부 검증 후 한 번에 저장. 입력별 오류 위치를 준다. 판매 마감 뒤 등록이면 결과에 그 사실을 담아 화면이 알림 제외를 안내한다 |
 | `POST /me/lotto/records/{id}/cancel-purchase` | 구매 등록 취소 또는 직접 등록 기록 삭제 | 409 `VERSION_CONFLICT`면 다시 조회. 추천·직접 등록에 맞는 확인 문구를 쓴다 |
 | `GET /lotto/rounds/{round}/result` | 회차 결과, 게시본, 등수별 금액, 확인 시각 | 미발표, 수집 지연, 잘못된 원천을 구분한다 |
 | `POST /lotto/check` | 저장 없는 즉시 확인. 최대 5세트 | 입력 번호를 로그나 통계에 남기지 않는다 |
+| `GET /me/guest-claims` | 아직 가져오지 않은 비회원 귀속 목록(귀속 ID, 가져올 기록 수, 가장 이른 기한). 가져올 기록이 남은 귀속만, 최대 50개 | 회원 본인 것만. 내 기록 화면이 가져오기 안내에 쓴다 |
 | `POST /me/guest-claims/{id}/imports` | 비회원 기록 가져오기. 로그인 직후와 나중의 내 기록 화면에서 같은 API를 쓴다(D-036) | 202와 진행 상태. 다른 계정에 귀속됐거나 만료된 자료는 가져올 수 없다. 결과에 판매 마감 뒤에 가져와 알림 대상이 아닌 회차를 담는다 |
-| `POST /me/notification-verifications` | 수신 번호 인증 코드 발송 | 발송 간격·하루 횟수([02 6.4](02-policies.md#64-수신-번호와-동의)) 초과 429. 실패해도 사이트는 그대로 쓴다 |
+| `POST /me/notification-verifications` | 수신 번호 인증 코드 발송 | 연락처 변경이라 최근 5분 재인증이 없으면 403 `REAUTH_REQUIRED`([02 7.2](02-policies.md#72-회원-계정)). 발송 간격·하루 횟수([02 6.4](02-policies.md#64-수신-번호와-동의)) 초과 429. 실패해도 사이트는 그대로 쓴다 |
 | `POST /me/notification-verifications/{id}/verify` | 인증 코드 확인 | 만료 410, 시도 초과 429, 연락처 버전이 바뀌었으면 409 |
 | `GET`, `PUT /me/notification-preference` | 알림 수신 설정 조회와 변경 | 켜려면 현재 번호 인증이 필요하다. 끄면 새 발송을 바로 막는다 |
-| `DELETE /me/account` | 탈퇴 | 최근 5분 재인증이 없으면 403. 202로 삭제 접수 |
+| `DELETE /me/account` | 탈퇴 | 본문 없음(인증 버전은 세션의 것). 최근 5분 재인증이 없으면 403. 202로 삭제 접수 |
 
 ### 2.1 내역 조회
 
@@ -74,14 +76,19 @@ Spring Security OAuth2 기본 경로를 쓴다. `/api/v1` 밖이다.
 
 첫 출시에 필요한 최소 범위다. 모두 관리자 세션과 다중 요소 인증이 필요하고, 변경은 `admin_audit_event`에 남는다.
 
+관리자 세션은 회원 세션 안에 둔다(2026-11-09 Q2). `POST /admin/session`으로 다중 요소 인증을 마친 시각과 마지막 관리자 요청 시각을 회원 세션에 적고, 관리자 API는 둘이 각각 8시간·30분 안일 때만 받는다. 아니면 403 `ADMIN_AUTH_REQUIRED`, 관리자 권한이 없으면 403 `FORBIDDEN`이다. 관리자 세션을 시작하면 세션 ID를 새로 만들고 새 CSRF 토큰을 준다.
+
 | API | 하는 일 | 권한 |
 |---|---|---|
+| `POST /admin/session` | 관리자 인증(인증 앱 코드나 복구 코드)으로 관리자 세션 시작. 5번 틀리면 15분 잠김 | OPERATOR 이상 |
 | `GET /admin/rounds/{round}/notification-status` | 회차 알림 현황. 슬롯별 결과와 원인, 상태별 메시지 수 | OPERATOR 이상 |
 | `POST /admin/rounds/{round}/notification-dispatches` | 수동 다시 보내기. 못 보낸 기본 알림과, 정정으로 새로 대상이 된 회원의 기본 알림. 기한은 [02 6.2](02-policies.md#62-발송-시각과-재시도). 사유 필수, `Idempotency-Key` 필요 | OPERATOR 이상 |
 | `POST /admin/draw-results/{resultId}/publication` | 격리된 공식 결과를 새 게시본으로 승인. 현재 게시 버전(`lotto_round.publication_version`)과 사유 필수 | ADMIN |
 | `POST /admin/rounds/{round}/draw-results` | 결과 API가 주지 않는 회차의 결과 직접 등록(D-034). 조건은 [02 5](02-policies.md#5-결과와-판정). 사유, 최근 5분 재인증, 현재 게시 버전 필수. 이미 게시됐으면 409 `RESULT_ALREADY_PUBLISHED`, 그 밖에 게시 버전이 다르면 409 `VERSION_CONFLICT` | ADMIN |
 | `GET /admin/stats/daily` | 기간별 기본 지표 | OPERATOR 이상 |
 | `GET /admin/stats/rounds/{round}` | 회차별 기본 지표 | OPERATOR 이상 |
+
+변경 API의 `Idempotency-Key`는 회원 명령과 같은 멱등 기록(`command_operation`)을 쓴다. 관리자 API는 명령 토큰을 받지 않아 명령 종류마다 고정한 토큰 ID를 쓴다. 같은 키·같은 본문은 처음 응답을 주고(승인·직접 등록은 그 회차의 지금 결과), 다른 본문은 409 `IDEMPOTENCY_CONFLICT`, 확정 실패는 같은 실패다. 재인증이 필요했던 실패는 재인증 뒤 같은 키로 다시 할 수 있다.
 
 관리자 권한 부여 절차는 [03 6.3](03-architecture.md#63-인증과-관리자)에 있다(C-33). 관리자 화면 구성은 아직 정하지 않았다.
 

@@ -1,7 +1,14 @@
 package com.lottery.lottery_service.notification;
 
+import static com.lottery.lottery_service.common.db.DbValues.utc;
+
+import com.lottery.lottery_service.common.db.RetryingTransactionTemplate;
+import com.lottery.lottery_service.common.error.ExceptionLogs;
 import com.lottery.lottery_service.common.job.JobStore;
+import com.lottery.lottery_service.result.query.ResultState;
+import com.lottery.lottery_service.result.query.RoundResultQuery;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -26,6 +33,8 @@ public class ResultSlotRunner {
   private final JobStore jobs;
   private final TransactionTemplate tx;
   private final Clock clock;
+  private final RoundResultQuery results;
+  private final DeliveryPause pause;
 
   /** 실행기를 만든다. */
   public ResultSlotRunner(
@@ -34,18 +43,34 @@ public class ResultSlotRunner {
       MessageSender sender,
       JobStore jobs,
       PlatformTransactionManager transactionManager,
-      Clock clock) {
+      Clock clock,
+      DeliveryPause pause) {
     this.jdbc = jdbc;
     this.messages = messages;
     this.sender = sender;
     this.jobs = jobs;
-    this.tx = new TransactionTemplate(transactionManager);
+    this.tx = new RetryingTransactionTemplate(transactionManager);
     this.clock = clock;
+    this.results = new RoundResultQuery(jdbc);
+    this.pause = pause;
+  }
+
+  /** 사고 대응으로 외부 발송을 멈췄는지(07 7절 2번). */
+  public boolean deliveryPaused() {
+    return pause.paused();
   }
 
   /** 슬롯을 실행하고 결과를 돌려준다. 운영자 알림 대상 슬롯이 실패하면 운영자 알림 job을 등록하고, 마지막 슬롯이 실패하면 남은 메시지를 멈춘다. */
   public SlotResult run(int roundNo, ResultSlot slot) {
-    SlotResult result = execute(roundNo);
+    return run(roundNo, slot, () -> {});
+  }
+
+  /**
+   * {@link #run(int, ResultSlot)}와 같고, 메시지마다 보내기 전에 {@code beforeEach}를 부른다. 발송 슬롯 job은 여기서 lease를
+   * 늘리고, lease를 잃었으면 예외로 발송을 멈춘다.
+   */
+  public SlotResult run(int roundNo, ResultSlot slot, Runnable beforeEach) {
+    SlotResult result = execute(roundNo, slot.at(), beforeEach);
     if (!result.success()) {
       tx.executeWithoutResult(
           status -> {
@@ -55,12 +80,20 @@ public class ResultSlotRunner {
                   "slot-failed:" + roundNo + ":" + slot.at(),
                   "{\"kind\":\"SLOT_FAILED\",\"roundNo\":"
                       + roundNo
+                      + ",\"slotAt\":\""
+                      + slot.at()
+                      + "\",\"targets\":"
+                      + targets(roundNo, result.cause())
                       + ",\"cause\":\""
                       + result.cause()
                       + "\",\"failed\":"
                       + result.failed()
                       + ",\"unknown\":"
                       + result.unknown()
+                      + ",\"budgetBlocked\":"
+                      + result.budgetBlocked()
+                      + ",\"providerFailed\":"
+                      + result.providerFailed()
                       + ",\"last\":"
                       + slot.last()
                       + "}",
@@ -74,32 +107,56 @@ public class ResultSlotRunner {
     return result;
   }
 
-  private SlotResult execute(int roundNo) {
+  private SlotResult execute(int roundNo, Instant slotAt, Runnable beforeEach) {
     Long published =
         jdbc.queryForObject(
             "SELECT published_result_id FROM lotto_round WHERE round_no = ?", Long.class, roundNo);
     if (published == null) {
-      return new SlotResult(false, "RESULT_NOT_PUBLISHED", 0, 0);
+      boolean fetchFailing =
+          results.find(roundNo).map(r -> r.state() == ResultState.DELAYED).orElse(false);
+      return new SlotResult(
+          false, fetchFailing ? "RESULT_FETCH_ERROR" : "RESULT_NOT_PUBLISHED", 0, 0, 0);
     }
     if (evaluationPending(roundNo)) {
-      return new SlotResult(false, "EVALUATION_PENDING", 0, 0);
+      return new SlotResult(false, "EVALUATION_PENDING", 0, 0, 0);
     }
     tx.execute(status -> messages.createMissing(roundNo));
+    if (pause.paused()) {
+      int waiting = messages.sendable(roundNo).size();
+      if (waiting > 0) {
+        return new SlotResult(false, "DELIVERY_PAUSED", waiting, unknownCount(roundNo), 0);
+      }
+    }
     int failed = 0;
-    boolean budgetShort = false;
+    int sent = 0;
+    int budgetBlocked = 0;
+    int providerFailed = 0;
+    boolean publicationChanged = false;
     for (long id : messages.sendable(roundNo)) {
+      beforeEach.run();
       Boolean ready;
       try {
-        ready = tx.execute(status -> messages.recheck(id) && messages.startSending(id, COST_UNITS));
+        ready =
+            tx.execute(
+                status -> {
+                  if (!messages.publicationIs(roundNo, published)) {
+                    return null;
+                  }
+                  return messages.recheck(id) && messages.startSending(id, COST_UNITS);
+                });
       } catch (RuntimeException e) {
         log.warn(
             "result message prepare failed message={} cause={}", id, e.getClass().getSimpleName());
         failed++;
         continue;
       }
+      if (ready == null) {
+        publicationChanged = true;
+        break;
+      }
       if (!Boolean.TRUE.equals(ready)) {
         if (stateOf(id).equals("PENDING") || stateOf(id).equals("RETRY_WAIT")) {
-          budgetShort = true;
+          budgetBlocked++;
           failed++;
         }
         continue;
@@ -111,25 +168,70 @@ public class ResultSlotRunner {
         outcome = new SendOutcome.Unknown();
       }
       SendOutcome recorded = outcome;
-      tx.executeWithoutResult(status -> messages.recordOutcome(id, recorded));
-      if (!(outcome instanceof SendOutcome.Accepted)) {
+      try {
+        tx.executeWithoutResult(status -> messages.recordOutcome(id, recorded));
+      } catch (RuntimeException e) {
+        ExceptionLogs.warn(log, "result message outcome not saved message={}", e, id);
+        failed++;
+        continue;
+      }
+      if (outcome instanceof SendOutcome.Accepted) {
+        sent++;
+      } else {
+        if (outcome instanceof SendOutcome.NotAccepted || outcome instanceof SendOutcome.Rejected) {
+          providerFailed++;
+        }
         failed++;
       }
     }
-    int unknown =
-        jdbc.queryForObject(
-            "SELECT COUNT(*) FROM delivery_message WHERE round_no = ? AND purpose = 'RESULT'"
-                + " AND state = 'UNKNOWN'",
-            Integer.class,
-            roundNo);
+    int unknown = unknownCount(roundNo);
+    if (publicationChanged) {
+      return new SlotResult(false, "EVALUATION_PENDING", failed, unknown, sent);
+    }
+    failed = Math.max(failed, failedSince(roundNo, slotAt));
     if (failed == 0) {
-      return new SlotResult(true, null, 0, unknown);
+      return new SlotResult(true, null, 0, unknown, sent);
     }
     return new SlotResult(
-        false, budgetShort ? "BUDGET_EXHAUSTED" : "PARTIAL_FAILURE", failed, unknown);
+        false,
+        cause(budgetBlocked, providerFailed, sent),
+        failed,
+        unknown,
+        sent,
+        budgetBlocked,
+        providerFailed);
   }
 
-  private boolean evaluationPending(int roundNo) {
+  /**
+   * 이 슬롯 시각 뒤에 시도했는데 받지 못한 메시지 수. 같은 슬롯 job이 일부 실패 뒤 서버가 죽어 다시 돌면, 이미 실패한 메시지는 다시 보낼 대상이 아니라 이번 실행의
+   * 셈에 들어가지 않는다. 그래도 슬롯 실패와 알림이 빠지지 않게 메시지 상태로 다시 센다.
+   */
+  private int failedSince(int roundNo, Instant slotAt) {
+    return jdbc.queryForObject(
+        "SELECT COUNT(*) FROM delivery_message WHERE round_no = ? AND purpose = 'RESULT'"
+            + " AND state IN ('FAILED','UNKNOWN','RETRY_WAIT') AND last_attempt_at >= ?",
+        Integer.class,
+        roundNo,
+        utc(slotAt));
+  }
+
+  private int unknownCount(int roundNo) {
+    return jdbc.queryForObject(
+        "SELECT COUNT(*) FROM delivery_message WHERE round_no = ? AND purpose = 'RESULT'"
+            + " AND state = 'UNKNOWN'",
+        Integer.class,
+        roundNo);
+  }
+
+  private static String cause(int budgetBlocked, int providerFailed, int sent) {
+    if (budgetBlocked > 0) {
+      return "BUDGET_EXHAUSTED";
+    }
+    return providerFailed > 0 && sent == 0 ? "PROVIDER_ERROR" : "PARTIAL_FAILURE";
+  }
+
+  /** 마감 전 회원 기록 중 지금 게시본으로 아직 판정하지 않은 것이 있으면 {@code true}. */
+  boolean evaluationPending(int roundNo) {
     List<Integer> pending =
         jdbc.queryForList(
             "SELECT 1 FROM lotto_record l JOIN lotto_round r ON r.round_no = l.round_no"
@@ -140,6 +242,20 @@ public class ResultSlotRunner {
             Integer.class,
             roundNo);
     return !pending.isEmpty();
+  }
+
+  private String targets(int roundNo, String cause) {
+    if ("RESULT_NOT_PUBLISHED".equals(cause)
+        || "RESULT_FETCH_ERROR".equals(cause)
+        || "EVALUATION_PENDING".equals(cause)) {
+      return "null";
+    }
+    return String.valueOf(
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM delivery_message WHERE round_no = ? AND purpose = 'RESULT'"
+                + " AND state <> 'SUPPRESSED'",
+            Long.class,
+            roundNo));
   }
 
   private String stateOf(long id) {

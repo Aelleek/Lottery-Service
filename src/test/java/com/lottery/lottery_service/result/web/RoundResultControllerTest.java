@@ -10,7 +10,6 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.lottery.lottery_service.common.error.ApiExceptionHandler;
 import com.lottery.lottery_service.common.number.LottoNumber;
 import com.lottery.lottery_service.common.number.LottoNumbers;
@@ -20,6 +19,7 @@ import com.lottery.lottery_service.result.query.Prize;
 import com.lottery.lottery_service.result.query.ResultState;
 import com.lottery.lottery_service.result.query.RoundResult;
 import com.lottery.lottery_service.result.query.RoundResultQuery;
+import com.lottery.lottery_service.support.OpenApiContract;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -29,8 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
-import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -60,12 +59,11 @@ class RoundResultControllerTest {
     Clock clock = Clock.fixed(CHECKED, ZoneOffset.UTC);
     mvc =
         MockMvcBuilders.standaloneSetup(new RoundResultController(query, new InstantCheck(query)))
-            .setControllerAdvice(new ApiExceptionHandler(clock))
-            .setMessageConverters(
-                new MappingJackson2HttpMessageConverter(
-                    Jackson2ObjectMapperBuilder.json()
-                        .featuresToDisable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-                        .build()))
+            .alwaysDo(new OpenApiContract())
+            .setControllerAdvice(
+                new ApiExceptionHandler(
+                    clock, new com.lottery.lottery_service.common.web.SecuritySignals()))
+            .setMessageConverters(new JacksonJsonHttpMessageConverter())
             .build();
   }
 
@@ -87,7 +85,44 @@ class RoundResultControllerTest {
         .andExpect(jsonPath("$.prizes[0].winnerCount").value("12"))
         .andExpect(jsonPath("$.prizes[1].prizePerGame").value(nullValue()))
         .andExpect(jsonPath("$.completeness").value("PARTIAL_PRIZES"))
-        .andExpect(jsonPath("$.sourceCheckedAt").value("2026-11-14T11:45:00Z"));
+        .andExpect(jsonPath("$.sourceCheckedAt").value("2026-11-14T11:45:00Z"))
+        .andExpect(jsonPath("$.source").value(nullValue()))
+        .andExpect(jsonPath("$.apiConfirmedAt").value(nullValue()));
+  }
+
+  @Test
+  @DisplayName("직접 등록한 결과는 source MANUAL과 API 확인 시각을 준다(D-061)")
+  void manualSource() throws Exception {
+    when(query.find(1200))
+        .thenReturn(
+            Optional.of(
+                new RoundResult(
+                    1200,
+                    ResultState.PUBLISHED,
+                    3L,
+                    PUBLISHED.winning(),
+                    PUBLISHED.prizes(),
+                    CHECKED,
+                    "MANUAL",
+                    null)));
+    mvc.perform(get("/api/v1/lotto/rounds/1200/result"))
+        .andExpect(jsonPath("$.source").value("MANUAL"))
+        .andExpect(jsonPath("$.apiConfirmedAt").value(nullValue()));
+
+    when(query.find(1200))
+        .thenReturn(
+            Optional.of(
+                new RoundResult(
+                    1200,
+                    ResultState.PUBLISHED,
+                    3L,
+                    PUBLISHED.winning(),
+                    PUBLISHED.prizes(),
+                    CHECKED,
+                    "MANUAL",
+                    CHECKED)));
+    mvc.perform(get("/api/v1/lotto/rounds/1200/result"))
+        .andExpect(jsonPath("$.apiConfirmedAt").value("2026-11-14T11:45:00Z"));
   }
 
   @Test

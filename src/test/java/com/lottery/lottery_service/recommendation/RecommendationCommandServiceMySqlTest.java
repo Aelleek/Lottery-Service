@@ -21,6 +21,8 @@ import com.lottery.lottery_service.recommendation.filter.SameEndDigitFilter;
 import com.lottery.lottery_service.recommendation.filter.ThreeZoneFilter;
 import com.lottery.lottery_service.recommendation.generator.RecommendationCondition;
 import com.lottery.lottery_service.recommendation.generator.RecommendationGenerator;
+import com.lottery.lottery_service.recommendation.web.RecommendationController;
+import com.lottery.lottery_service.recommendation.web.RecommendationResultLoader;
 import com.lottery.lottery_service.round.RoundStore;
 import com.lottery.lottery_service.round.domain.RoundSchedule;
 import com.lottery.lottery_service.stats.UsageEventStore;
@@ -58,6 +60,8 @@ class RecommendationCommandServiceMySqlTest extends MySqlContainerSupport {
   private final MutableClock clock = new MutableClock(T0);
   private JdbcTemplate jdbc;
   private RoundStore rounds;
+  private GenerationFilterPipeline filters;
+  private DataSourceTransactionManager tm;
   private RecommendationService service;
   private RoundSchedule schedule;
   private long subject;
@@ -88,7 +92,7 @@ class RecommendationCommandServiceMySqlTest extends MySqlContainerSupport {
     jdbc.update("UPDATE lotto_round SET published_result_id = NULL");
     jdbc.update("DELETE FROM draw_result");
     jdbc.update("DELETE FROM lotto_round");
-    DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
+    tm = new DataSourceTransactionManager(dataSource);
     rounds = new RoundStore(jdbc, tm);
     Instant dbNow = rounds.dbNow();
     schedule =
@@ -102,7 +106,7 @@ class RecommendationCommandServiceMySqlTest extends MySqlContainerSupport {
     GuestCredential guest = new GuestCredentialStore(jdbc, tm, clock, TestSecrets.keys()).issue();
     subject = guest.subjectId();
     subjectPublicId = guest.subjectPublicId();
-    GenerationFilterPipeline filters =
+    filters =
         new GenerationFilterPipeline(
             List.of(
                 new PastFirstPrizeFilter(),
@@ -125,7 +129,7 @@ class RecommendationCommandServiceMySqlTest extends MySqlContainerSupport {
     codec = new CommandTokenCodec(TestSecrets.keys(), clock);
     commands =
         new RecommendationCommandService(
-            codec, new CommandOperationStore(jdbc, tm, clock), service, jdbc);
+            codec, new CommandOperationStore(jdbc, tm, clock), service, jdbc, clock);
   }
 
   @Test
@@ -151,8 +155,11 @@ class RecommendationCommandServiceMySqlTest extends MySqlContainerSupport {
     UUID operation =
         DbValues.uuid(jdbc.queryForObject("SELECT public_id FROM command_operation", byte[].class));
 
-    assertThat(new OperationQuery(jdbc, List.of(commands)).find(subject, operation))
-        .isEqualTo(new OperationQuery.Outcome.Done(operation, first));
+    assertThat(
+            new OperationQuery(jdbc, List.of(new RecommendationResultLoader(commands)))
+                .find(subject, operation))
+        .isEqualTo(
+            new OperationQuery.Outcome.Done(operation, RecommendationController.toData(first)));
   }
 
   @Test
@@ -186,8 +193,21 @@ class RecommendationCommandServiceMySqlTest extends MySqlContainerSupport {
     List<Object> outcomes =
         race(() -> recommend(token, UUID.randomUUID(), RecommendationCondition.none(), 1));
 
-    assertThat(outcomes.stream().filter(RecommendationView.class::isInstance).count())
-        .isEqualTo(count("recommendation_request"));
+    List<RecommendationView> views =
+        outcomes.stream()
+            .filter(RecommendationView.class::isInstance)
+            .map(RecommendationView.class::cast)
+            .toList();
+    assertThat(views).hasSize(1);
+    assertThat(views.get(0).sets()).hasSize(5).doesNotHaveDuplicates();
+    assertThat(outcomes)
+        .filteredOn(o -> !(o instanceof RecommendationView))
+        .singleElement()
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getCode()).isEqualTo(ErrorCode.GENERATION_BUSY));
+    assertThat(count("recommendation_request")).isEqualTo(1);
+    assertThat(count("recommendation_item")).isEqualTo(5);
     assertThat(
             jdbc.queryForObject(
                 "SELECT COUNT(*) - COUNT(DISTINCT numbers_key) FROM recommendation_seen"
@@ -195,6 +215,76 @@ class RecommendationCommandServiceMySqlTest extends MySqlContainerSupport {
                 Long.class,
                 subject))
         .isZero();
+    assertThat(
+            jdbc.queryForList(
+                "SELECT CONCAT(state, ':', completion_code) FROM command_operation", String.class))
+        .containsExactlyInAnyOrder("SUCCEEDED:CREATED", "RETRYABLE:GENERATION_BUSY");
+  }
+
+  @Test
+  @DisplayName("한 요청이 생성하는 동안 같은 주체의 다른 요청은 생성 권한 기한까지 GENERATION_BUSY이고, 앞 요청은 끝까지 저장한다(T03)")
+  void busyWhileAnotherGenerationRuns() throws Exception {
+    String token = codec.issue(subjectPublicId, "RECOMMEND", ROUND, 1L);
+    CountDownLatch generating = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicBoolean first =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
+    RecommendationService held =
+        new RecommendationService(
+            new GenerationLeaseStore(jdbc, tm, clock),
+            new RecommendationStore(jdbc),
+            rounds,
+            new PublishedFirstPrizes(jdbc),
+            filters,
+            new RecommendationGenerator(
+                new SplittableRandom(5),
+                () -> {
+                  if (first.getAndSet(false)) {
+                    generating.countDown();
+                    try {
+                      release.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                    }
+                  }
+                  return System.nanoTime();
+                }),
+            new UsageEventStore(jdbc),
+            tm);
+    RecommendationCommandService slow =
+        new RecommendationCommandService(
+            codec, new CommandOperationStore(jdbc, tm, clock), held, jdbc, clock);
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<RecommendationView> running =
+          pool.submit(
+              () ->
+                  slow.recommend(
+                      subject,
+                      subjectPublicId,
+                      token,
+                      UUID.randomUUID(),
+                      RecommendationCondition.none(),
+                      ROUND,
+                      1L));
+      assertThat(generating.await(10, TimeUnit.SECONDS)).isTrue();
+
+      assertThatThrownBy(
+              () -> recommend(token, UUID.randomUUID(), RecommendationCondition.none(), 1))
+          .isInstanceOfSatisfying(
+              BusinessException.class,
+              e -> {
+                assertThat(e.getCode()).isEqualTo(ErrorCode.GENERATION_BUSY);
+                assertThat(e.getDetails().retryAt())
+                    .isEqualTo(clock.instant().plus(GenerationLeaseStore.LEASE));
+              });
+      release.countDown();
+      assertThat(running.get(10, TimeUnit.SECONDS).sets()).hasSize(5);
+      assertThat(count("recommendation_request")).isEqualTo(1);
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
   }
 
   @Test
@@ -272,6 +362,40 @@ class RecommendationCommandServiceMySqlTest extends MySqlContainerSupport {
     assertCode(
         () -> recommend(token, key, RecommendationCondition.none(), 1), ErrorCode.RESPONSE_EXPIRED);
     assertThat(count("recommendation_request")).isZero();
+  }
+
+  @Test
+  @DisplayName("추천 기록 하나가 지워진 뒤 같은 요청과 명령 조회는 410 RESPONSE_EXPIRED이고 새 번호를 만들지 않는다")
+  void deletedRecord() {
+    String token = codec.issue(subjectPublicId, "RECOMMEND", ROUND, 1L);
+    UUID key = UUID.randomUUID();
+    RecommendationView first = recommend(token, key, RecommendationCondition.none(), 1);
+    jdbc.update(
+        "UPDATE lotto_record SET deleted_at = NOW(6) WHERE public_id = ?",
+        DbValues.bytes(first.recordIds().get(2)));
+
+    assertCode(
+        () -> recommend(token, key, RecommendationCondition.none(), 1), ErrorCode.RESPONSE_EXPIRED);
+    assertCode(
+        () -> commands.load(subject, first.operationId(), first.publicId(), "CREATED"),
+        ErrorCode.RESPONSE_EXPIRED);
+    assertThat(count("recommendation_request")).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("원본이 남아 있어도 응답 보관 기한이 지나면 같은 요청과 명령 조회는 410 RESPONSE_EXPIRED이고 번호를 다시 주지 않는다(T05)")
+  void responseRetentionPassed() {
+    String token = codec.issue(subjectPublicId, "RECOMMEND", ROUND, 1L);
+    UUID key = UUID.randomUUID();
+    RecommendationView first = recommend(token, key, RecommendationCondition.none(), 1);
+    clock.set(first.responseExpiresAt());
+
+    assertCode(
+        () -> recommend(token, key, RecommendationCondition.none(), 1), ErrorCode.RESPONSE_EXPIRED);
+    assertCode(
+        () -> commands.load(subject, first.operationId(), first.publicId(), "CREATED"),
+        ErrorCode.RESPONSE_EXPIRED);
+    assertThat(count("recommendation_request")).isEqualTo(1);
   }
 
   @Test

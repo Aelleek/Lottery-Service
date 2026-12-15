@@ -188,6 +188,32 @@ class PurchaseStoreMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName(
+      "마감 전 등록을 마감 뒤 취소하고 다시 등록하면 행을 되살려 created_at·purchased_at을 마감 뒤로 다시 찍고, 결과에 마감 뒤 등록을 알린다(D-041, T50)")
+  void reRegisterAfterCloseIsLate() {
+    PurchaseResult before = register(List.of(B));
+    UUID id = before.items().get(0).recordPublicId();
+    assertThat(before.afterSalesClose()).isFalse();
+    jdbc.update(
+        "UPDATE lotto_round SET sales_close_at = NOW(6) - INTERVAL 1 SECOND WHERE round_no = ?",
+        ROUND);
+    cancel(id, 0);
+
+    PurchaseResult again = register(List.of(B));
+
+    assertThat(again.items().get(0)).isEqualTo(new PurchaseItem(B, id, PurchaseOutcome.CREATED));
+    assertThat(again.afterSalesClose()).isTrue();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT l.created_at >= r.sales_close_at AND l.purchased_at >= r.sales_close_at"
+                    + " FROM lotto_record l JOIN lotto_round r ON r.round_no = l.round_no"
+                    + " WHERE l.public_id = UUID_TO_BIN(?)",
+                Boolean.class,
+                id.toString()))
+        .isTrue();
+  }
+
+  @Test
   @DisplayName("화면이 본 버전이 다르면 VERSION_CONFLICT와 현재 버전. 다시 구매한 뒤 옛 취소는 새 구매를 취소하지 않는다(T11)")
   void staleCancel() {
     UUID id = register(List.of(B)).items().get(0).recordPublicId();
@@ -262,6 +288,84 @@ class PurchaseStoreMySqlTest extends MySqlContainerSupport {
     assertThat(count("job WHERE job_type = 'EVALUATE_RECORD'")).isEqualTo(2);
   }
 
+  @Test
+  @DisplayName("결과가 게시된 회차에서 추천 출신 기록의 구매를 취소하면 새 버전의 판정 job을 등록한다")
+  void cancelAfterPublishedEnqueuesEvaluation() {
+    jdbc.update(
+        "INSERT INTO lotto_record (public_id, owner_subject_id, round_no, numbers_key,"
+            + " recommended_at) VALUES (UUID_TO_BIN(UUID()), ?, ?, ?, NOW(6))",
+        member,
+        ROUND,
+        A.key());
+    PurchaseResult result = register(List.of(A, B));
+    UUID recommended = result.items().get(0).recordPublicId();
+    UUID direct = result.items().get(1).recordPublicId();
+    publish();
+
+    cancel(recommended, 1);
+    cancel(direct, 0);
+
+    long id = idOf(recommended);
+    assertThat(count("job WHERE job_type = 'EVALUATE_RECORD'")).isEqualTo(1);
+    assertThat(
+            count("job WHERE job_type = 'EVALUATE_RECORD' AND dedupe_key = 'record:" + id + ":v2'"))
+        .isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("구매 취소가 커밋 전의 결과 게시와 겹치면 게시가 끝나기를 기다렸다가 판정 job을 등록한다")
+  void cancelWaitsForConcurrentPublication() throws Exception {
+    jdbc.update(
+        "INSERT INTO lotto_record (public_id, owner_subject_id, round_no, numbers_key,"
+            + " recommended_at) VALUES (UUID_TO_BIN(UUID()), ?, ?, ?, NOW(6))",
+        member,
+        ROUND,
+        A.key());
+    UUID recommended = register(List.of(A)).items().get(0).recordPublicId();
+    jdbc.update(
+        "INSERT INTO draw_result (public_id, round_no, revision, numbers_key, bonus_number,"
+            + " semantic_hash, source_hash, state, fetched_at, published_at) VALUES"
+            + " (UUID_TO_BIN(UUID()), ?, 1, '01 02 03 04 05 06', 7, ?, ?, 'VERIFIED', NOW(6),"
+            + " NOW(6))",
+        ROUND,
+        new byte[32],
+        new byte[32]);
+    java.util.concurrent.CountDownLatch locked = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      java.util.concurrent.Future<?> publisher =
+          pool.submit(
+              () ->
+                  tx.executeWithoutResult(
+                      s -> {
+                        jdbc.update(
+                            "UPDATE lotto_round SET published_result_id = (SELECT id FROM"
+                                + " draw_result) WHERE round_no = ?",
+                            ROUND);
+                        locked.countDown();
+                        try {
+                          release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                          Thread.currentThread().interrupt();
+                        }
+                      }));
+      assertThat(locked.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      java.util.concurrent.Future<?> canceller = pool.submit(() -> cancel(recommended, 1));
+      Thread.sleep(500);
+      assertThat(canceller.isDone()).isFalse();
+      release.countDown();
+      publisher.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      canceller.get(30, java.util.concurrent.TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+
+    assertThat(count("job WHERE job_type = 'EVALUATE_RECORD'")).isEqualTo(1);
+  }
+
   private PurchaseResult register(List<LottoNumbers> sets) {
     return tx.execute(s -> store.register(member, ROUND, sets));
   }
@@ -275,6 +379,28 @@ class PurchaseStoreMySqlTest extends MySqlContainerSupport {
         "SELECT created_at FROM lotto_record WHERE public_id = UUID_TO_BIN(?)",
         LocalDateTime.class,
         id.toString());
+  }
+
+  private void publish() {
+    jdbc.update(
+        "INSERT INTO draw_result (public_id, round_no, revision, numbers_key, bonus_number,"
+            + " semantic_hash, source_hash, state, fetched_at, published_at) VALUES"
+            + " (UUID_TO_BIN(UUID()), ?, 1, '01 02 03 04 05 06', 7, ?, ?, 'VERIFIED', NOW(6),"
+            + " NOW(6))",
+        ROUND,
+        new byte[32],
+        new byte[32]);
+    jdbc.update(
+        "UPDATE lotto_round SET published_result_id = (SELECT id FROM draw_result) WHERE"
+            + " round_no = ?",
+        ROUND);
+  }
+
+  private long idOf(UUID publicId) {
+    return jdbc.queryForObject(
+        "SELECT id FROM lotto_record WHERE public_id = UUID_TO_BIN(?)",
+        Long.class,
+        publicId.toString());
   }
 
   private long count(String from) {

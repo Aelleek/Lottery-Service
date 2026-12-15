@@ -3,6 +3,7 @@ package com.lottery.lottery_service.round;
 import static com.lottery.lottery_service.common.db.DbValues.instant;
 import static com.lottery.lottery_service.common.db.DbValues.utc;
 
+import com.lottery.lottery_service.common.db.RetryingTransactionTemplate;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.round.domain.RoundCalendar;
@@ -35,7 +36,7 @@ public class RoundStore {
   /** 저장소를 만든다. */
   public RoundStore(JdbcTemplate jdbc, PlatformTransactionManager transactionManager) {
     this.jdbc = jdbc;
-    this.tx = new TransactionTemplate(transactionManager);
+    this.tx = new RetryingTransactionTemplate(transactionManager);
   }
 
   /** 회차 일정을 등록한다. */

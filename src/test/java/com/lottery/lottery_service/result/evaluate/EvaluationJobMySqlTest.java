@@ -157,7 +157,7 @@ class EvaluationJobMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("미평가 대조는 판정이 빠진 기록마다 판정 job을 한 번만 등록하고, 판정된 기록과 지운 기록은 건너뛴다")
+  @DisplayName("미평가 대조는 판정이 빠진 기록마다 판정 job을 한 번만 등록하고(한 번에 볼 수 상한을 지킴), 판정된 기록과 지운 기록은 건너뛴다")
   void reconcileMissingEvaluations() {
     publish();
     jdbc.update("DELETE FROM job");
@@ -166,10 +166,82 @@ class EvaluationJobMySqlTest extends MySqlContainerSupport {
     jdbc.update("UPDATE lotto_record SET deleted_at = NOW(6) WHERE id = ?", first + 1);
     EvaluationReconciler reconciler = new EvaluationReconciler(jdbc, jobs, clock);
 
-    assertThat(reconciler.enqueueMissing(100)).isEqualTo(3);
+    assertThat(reconciler.enqueueMissing(2)).isEqualTo(2);
+    assertThat(reconciler.enqueueMissing(100)).isEqualTo(1);
     assertThat(reconciler.enqueueMissing(100)).isZero();
     jdbc.update("UPDATE lotto_record SET version = version + 1 WHERE id = ?", first);
     assertThat(reconciler.enqueueMissing(100)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("미평가 대조는 이전 게시본 때 같은 기록·버전의 job이 남아 있어도 새 게시본의 판정 job을 등록한다")
+  void reconcileAfterNewPublication() {
+    publish();
+    jdbc.update("DELETE FROM job");
+    EvaluationReconciler reconciler = new EvaluationReconciler(jdbc, jobs, clock);
+    int records = reconciler.enqueueMissing(100);
+    jdbc.update(
+        "INSERT INTO draw_result (public_id, round_no, revision, numbers_key, bonus_number,"
+            + " semantic_hash, source_hash, state, fetched_at, published_at) VALUES"
+            + " (UUID_TO_BIN(UUID()), ?, 2, '01 02 03 04 05 07', 10, ?, ?, 'VERIFIED', NOW(6),"
+            + " NOW(6))",
+        ROUND,
+        new byte[] {1},
+        new byte[] {1});
+    jdbc.update(
+        "UPDATE lotto_round SET published_result_id = (SELECT id FROM draw_result WHERE"
+            + " round_no = ? AND revision = 2) WHERE round_no = ?",
+        ROUND,
+        ROUND);
+
+    assertThat(records).isPositive();
+    assertThat(reconciler.enqueueMissing(100)).isEqualTo(records);
+  }
+
+  @Test
+  @DisplayName("미평가 대조는 여러 회차에 걸쳐도 한 번에 볼 수 상한을 합쳐 지키고, 상한을 넓히면 나머지만 새로 등록한다")
+  void reconcileLimitAcrossRounds() {
+    Instant now = new RoundStore(jdbc, tm).dbNow();
+    new RoundStore(jdbc, tm)
+        .register(
+            new RoundSchedule(
+                ROUND + 1,
+                now.minus(Duration.ofDays(6)),
+                now.minusSeconds(1800),
+                now.minusSeconds(30),
+                1));
+    for (int i = 0; i < 3; i++) {
+      jdbc.update(
+          "INSERT INTO lotto_record (public_id, owner_subject_id, round_no, numbers_key)"
+              + " VALUES (UUID_TO_BIN(UUID()), ?, ?, ?)",
+          subject,
+          ROUND + 1,
+          LottoNumbers.of(1, 2, 3, 4, 5, 20 + i).key());
+    }
+    publish();
+    publisher.receive(
+        new OfficialDraw(
+            ROUND + 1,
+            new WinningNumbers(LottoNumbers.of(1, 2, 3, 4, 5, 6), LottoNumber.of(10)),
+            null,
+            null,
+            new byte[32]));
+    jdbc.update("DELETE FROM job");
+    EvaluationReconciler reconciler = new EvaluationReconciler(jdbc, jobs, clock);
+
+    assertThat(reconciler.enqueueMissing(6)).isEqualTo(6);
+    List<Integer> rounds =
+        jdbc.queryForList("SELECT CAST(payload AS CHAR) FROM job", String.class).stream()
+            .map(p -> Long.parseLong(p.replaceAll("\\D", "")))
+            .map(
+                id ->
+                    jdbc.queryForObject(
+                        "SELECT round_no FROM lotto_record WHERE id = ?", Integer.class, id))
+            .distinct()
+            .toList();
+    assertThat(rounds).containsExactlyInAnyOrder(ROUND, ROUND + 1);
+    assertThat(reconciler.enqueueMissing(100)).isEqualTo(2);
+    assertThat(reconciler.enqueueMissing(100)).isZero();
   }
 
   private void publish() {

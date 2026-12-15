@@ -2,12 +2,13 @@ package com.lottery.lottery_service.record.web;
 
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
+import com.lottery.lottery_service.common.number.DecimalVersion;
+import com.lottery.lottery_service.common.web.CanonicalUuid;
 import com.lottery.lottery_service.common.web.RequestSubject;
 import com.lottery.lottery_service.record.CancelCommandService;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -24,7 +25,6 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequestMapping("/api/v1")
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class CancelPurchaseController {
 
   private final CancelCommandService cancels;
@@ -47,15 +47,15 @@ public class CancelPurchaseController {
     RequestSubject subject = RequestSubject.member(auth);
     UUID record;
     try {
-      record = UUID.fromString(recordId);
+      record = CanonicalUuid.parse(recordId);
     } catch (IllegalArgumentException e) {
       throw new BusinessException(ErrorCode.NOT_FOUND, "요청한 내용을 찾을 수 없습니다.");
     }
     UUID key;
     long version;
     try {
-      key = UUID.fromString(idempotencyKey);
-      version = Long.parseLong(input.expectedVersion());
+      key = CanonicalUuid.parse(idempotencyKey);
+      version = DecimalVersion.parse(input.expectedVersion());
     } catch (IllegalArgumentException | NullPointerException e) {
       throw new BusinessException(ErrorCode.VALIDATION_FAILED, "입력 형식을 확인해 주세요.");
     }

@@ -115,6 +115,57 @@ class RecordHistoryQueryMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("회차를 고르지 않고 연 목록은 다음 회차가 열려도 첫 쪽의 회차로 이어진다(06 2.1절)")
+  void defaultRoundCursorKeepsFirstPageRound() {
+    new RoundStore(jdbc, new DataSourceTransactionManager(dataSource))
+        .register(
+            new RoundSchedule(
+                1201,
+                OPEN_1200.plus(Duration.ofDays(7)),
+                OPEN_1200.plus(Duration.ofDays(13)),
+                OPEN_1200.plus(Duration.ofDays(13)),
+                1));
+    for (int i = 0; i < 15; i++) {
+      insert(subject, 1200, i, false);
+    }
+    RecordPage first = query.list(subject, null, null, null);
+    clock.set(OPEN_1200.plus(Duration.ofDays(8)));
+
+    RecordPage second = query.list(subject, null, null, first.nextCursor());
+
+    assertThat(first.selectedRound()).isEqualTo(1200);
+    assertThat(second.selectedRound()).isEqualTo(1200);
+    assertThat(second.items()).hasSize(5);
+    assertInvalid(() -> query.list(subject, 1201, null, first.nextCursor()));
+  }
+
+  @Test
+  @DisplayName("키를 새 버전으로 바꿔도 옛 버전이 남아 있으면 열려 있던 목록 cursor가 이어진다(03 6.6절)")
+  void cursorSurvivesKeyRotation() {
+    for (int i = 0; i < 15; i++) {
+      insert(subject, 1200, i, false);
+    }
+    RecordPage first = query.list(subject, null, null, null);
+    RecordHistoryQuery rotated =
+        new RecordHistoryQuery(
+            jdbc,
+            new RoundStore(jdbc, new DataSourceTransactionManager(dataSource)),
+            TestSecrets.commandTokenRotated(),
+            clock,
+            new RoundResultQuery(jdbc));
+
+    assertThat(rotated.list(subject, null, null, first.nextCursor()).items()).hasSize(5);
+    RecordHistoryQuery oldRemoved =
+        new RecordHistoryQuery(
+            jdbc,
+            new RoundStore(jdbc, new DataSourceTransactionManager(dataSource)),
+            TestSecrets.commandTokenRotatedWithoutOld(),
+            clock,
+            new RoundResultQuery(jdbc));
+    assertInvalid(() -> oldRemoved.list(subject, null, null, first.nextCursor()));
+  }
+
+  @Test
   @DisplayName("cursor를 바꾸거나 다른 필터·다른 주체에 쓰면 VALIDATION_FAILED")
   void cursorIsBound() {
     for (int i = 0; i < 11; i++) {
@@ -207,6 +258,73 @@ class RecordHistoryQueryMySqlTest extends MySqlContainerSupport {
     assertThat(none.items()).isEmpty();
     assertThat(none.emptyReason()).isEqualTo(RecordPage.EmptyReason.NO_MATCH);
     assertInvalid(() -> query.list(subject, 1199, null, "6", null));
+  }
+
+  @Test
+  @DisplayName("지워질 기록에는 만료 예정일(추첨일+30일과 정정 보호 기한 중 늦은 날)을 주고, 당첨·구매·미판정 회원 기록은 기한이 없다(02 8절)")
+  void expiryDates() {
+    DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
+    long member =
+        new com.lottery.lottery_service.account.AccountStore(jdbc, tm, clock)
+            .login(com.lottery.lottery_service.auth.OAuthProvider.KAKAO, "expiry")
+            .subjectId();
+    Instant drawPlus30 = OPEN_1200.minus(Duration.ofHours(9)).plus(Duration.ofDays(30));
+    Instant protectedUntil = drawPlus30.plus(Duration.ofDays(5));
+    insertFor(member, LottoNumbers.of(10, 20, 30, 40, 41, 42), false, null);
+    insertFor(member, LottoNumbers.of(11, 20, 30, 40, 41, 42), true, null);
+    insertFor(member, LottoNumbers.of(12, 20, 30, 40, 41, 42), false, protectedUntil);
+    insertFor(member, LottoNumbers.of(1, 2, 3, 4, 20, 30), false, null);
+    insertNumbers(1199, LottoNumbers.of(13, 20, 30, 40, 41, 42));
+    new ResultPublisher(
+            jdbc,
+            tm,
+            new JobStore(jdbc, tm, clock, new JobProperties(null, null)),
+            new PrizeProperties(null, null),
+            clock)
+        .receive(
+            new OfficialDraw(
+                1199,
+                new WinningNumbers(LottoNumbers.of(1, 2, 3, 4, 5, 6), LottoNumber.of(7)),
+                null,
+                null,
+                new byte[32]));
+    long result =
+        jdbc.queryForObject(
+            "SELECT published_result_id FROM lotto_round WHERE round_no = 1199", Long.class);
+    new TransactionTemplate(tm)
+        .execute(s -> new EvaluationStore(jdbc).evaluateBatch(result, 0, 100));
+    insertFor(member, LottoNumbers.of(14, 20, 30, 40, 41, 42), false, null);
+
+    assertThat(query.list(member, 1199, null, null, null).items())
+        .extracting(r -> r.numbers().key(), r -> r.expiresAt())
+        .containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple(
+                LottoNumbers.of(10, 20, 30, 40, 41, 42).key(), drawPlus30),
+            org.assertj.core.groups.Tuple.tuple(
+                LottoNumbers.of(11, 20, 30, 40, 41, 42).key(), null),
+            org.assertj.core.groups.Tuple.tuple(
+                LottoNumbers.of(12, 20, 30, 40, 41, 42).key(), protectedUntil),
+            org.assertj.core.groups.Tuple.tuple(LottoNumbers.of(1, 2, 3, 4, 20, 30).key(), null),
+            org.assertj.core.groups.Tuple.tuple(
+                LottoNumbers.of(14, 20, 30, 40, 41, 42).key(), null));
+    assertThat(query.list(subject, 1199, null, null, null).items())
+        .singleElement()
+        .satisfies(r -> assertThat(r.expiresAt()).isEqualTo(drawPlus30));
+  }
+
+  private void insertFor(
+      long owner, LottoNumbers numbers, boolean purchased, Instant protectedUntil) {
+    jdbc.update(
+        "INSERT INTO lotto_record (public_id, owner_subject_id, round_no, numbers_key,"
+            + " recommended_at, purchased, purchased_at, correction_protected_until)"
+            + " VALUES (UUID_TO_BIN(UUID()), ?, 1199, ?, NOW(6), ?, IF(?, NOW(6), NULL), ?)",
+        owner,
+        numbers.key(),
+        purchased,
+        purchased,
+        protectedUntil == null
+            ? null
+            : java.time.LocalDateTime.ofInstant(protectedUntil, java.time.ZoneOffset.UTC));
   }
 
   @Test

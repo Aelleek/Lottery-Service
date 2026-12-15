@@ -6,6 +6,7 @@ import com.lottery.lottery_service.account.GuestCredentialStore;
 import com.lottery.lottery_service.support.MutableClock;
 import com.lottery.lottery_service.support.MySqlContainerSupport;
 import com.lottery.lottery_service.support.TestSecrets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import javax.sql.DataSource;
@@ -86,23 +87,68 @@ class AggregationPlannerMySqlTest extends MySqlContainerSupport {
     assertThat(state("DAY", "2026-11-10")).isEqualTo("BUILDING");
 
     clock.set(Instant.parse("2026-11-17T15:00:00Z"));
-    planner.run();
+    assertThat(planner.run()).isEqualTo(1);
     assertThat(state("DAY", "2026-11-10")).isEqualTo("VERIFIED");
     assertThat(value("DAY", "2026-11-10")).isEqualTo(10);
     assertThat(state("ROUND", "1200")).isEqualTo("BUILDING");
 
+    events.record(
+        subject,
+        ROUND,
+        UsageEventStore.RECOMMENDATION_SETS,
+        5,
+        Instant.parse("2026-11-14T01:00:00Z"));
     clock.set(Instant.parse("2026-11-21T11:35:00Z"));
-    planner.run();
+    assertThat(planner.run()).isEqualTo(1);
     assertThat(state("ROUND", "1200")).isEqualTo("VERIFIED");
-    assertThat(value("ROUND", "1200")).isEqualTo(10);
+    assertThat(value("ROUND", "1200")).isEqualTo(15);
     assertThat(state("MONTH", "2026-11")).isEqualTo("BUILDING");
 
     events.record(subject, ROUND, UsageEventStore.RECOMMENDATION_SETS, 5, TUESDAY);
     clock.set(Instant.parse("2026-12-07T15:00:00Z"));
     planner.run();
     assertThat(state("MONTH", "2026-11")).isEqualTo("VERIFIED");
-    assertThat(value("MONTH", "2026-11")).isEqualTo(15);
-    assertThat(value("ROUND", "1200")).isEqualTo(10);
+    assertThat(value("MONTH", "2026-11")).isEqualTo(20);
+    assertThat(value("ROUND", "1200")).isEqualTo(15);
+  }
+
+  @Test
+  @DisplayName("다음 달 첫 7일 동안은 지난달도 매번 다시 계산해 늦은 자료를 반영하고, 그동안은 확정하지 않는다")
+  void recomputesPreviousMonthDuringCorrection() {
+    Instant lastDayOfOctober = Instant.parse("2026-10-31T01:00:00Z");
+    events.record(subject, ROUND, UsageEventStore.RECOMMENDATION_SETS, 5, lastDayOfOctober);
+    clock.set(Instant.parse("2026-11-01T01:00:00Z"));
+    planner.run();
+    assertThat(value("MONTH", "2026-10")).isEqualTo(5);
+
+    events.record(subject, ROUND, UsageEventStore.RECOMMENDATION_SETS, 5, lastDayOfOctober);
+    clock.set(Instant.parse("2026-11-05T01:00:00Z"));
+    planner.run();
+
+    assertThat(value("MONTH", "2026-10")).isEqualTo(10);
+    assertThat(state("MONTH", "2026-10")).isEqualTo("BUILDING");
+  }
+
+  @Test
+  @DisplayName("매시간 실행이 하루 넘게 멈춰 집계가 없는 지난 날·달도 원천에서 계산하고, 보정 기간이 지났으면 확정한다")
+  void backfillsMissedPeriods() {
+    events.record(
+        subject,
+        ROUND,
+        UsageEventStore.RECOMMENDATION_SETS,
+        5,
+        Instant.parse("2026-10-20T01:00:00Z"));
+    events.record(
+        subject, ROUND, UsageEventStore.RECOMMENDATION_SETS, 5, TUESDAY.minus(Duration.ofDays(3)));
+
+    planner.run();
+
+    assertThat(value("DAY", "2026-11-07")).isEqualTo(5);
+    assertThat(state("DAY", "2026-11-07")).isEqualTo("BUILDING");
+    assertThat(value("DAY", "2026-10-20")).isEqualTo(5);
+    assertThat(state("DAY", "2026-10-20")).isEqualTo("VERIFIED");
+    assertThat(value("MONTH", "2026-10")).isEqualTo(5);
+    assertThat(state("MONTH", "2026-10")).isEqualTo("VERIFIED");
   }
 
   private long value(String type, String key) {

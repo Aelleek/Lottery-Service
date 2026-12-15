@@ -29,6 +29,15 @@ import org.springframework.stereotype.Component;
 @Component
 public class RecordHistoryQuery {
 
+  /**
+   * 보관 정리로 지워질 날(02 8절). 비회원 기록과, 판정이 낙첨인 회원의 미구매 기록은 추첨일+30일과 정정 보호 기한 중 늦은 날이다. 그 밖(당첨, 구매, 미판정
+   * 회원 기록)은 기한 없음.
+   */
+  private static final String EXPIRES_AT =
+      "CASE WHEN s.kind = 'GUEST' OR (l.purchased = FALSE AND e.record_id IS NOT NULL"
+          + " AND e.rank_no IS NULL) THEN GREATEST(r.draw_at + INTERVAL 30 DAY,"
+          + " COALESCE(l.correction_protected_until, r.draw_at)) ELSE l.expires_at END";
+
   /** 한 쪽 크기. */
   public static final int PAGE_SIZE = 10;
 
@@ -78,8 +87,13 @@ public class RecordHistoryQuery {
   public RecordPage list(
       long subjectId, Integer round, Boolean purchased, String rank, String cursor) {
     String rankClause = rankClause(rank);
+    Integer cursorRound = cursor == null ? null : cursorRound(cursor);
     int selected =
-        round != null ? round : rounds.calendar().contextAt(clock.instant()).currentRound();
+        round != null
+            ? round
+            : cursorRound != null
+                ? cursorRound
+                : rounds.calendar().contextAt(clock.instant()).currentRound();
     String filter = selected + "|" + purchased + (rank == null ? "" : "|" + rank);
     long afterId = Long.MAX_VALUE;
     long snapshot;
@@ -109,9 +123,12 @@ public class RecordHistoryQuery {
     List<Map<String, Object>> rows =
         jdbc.queryForList(
             "SELECT l.id, l.public_id, l.round_no, l.numbers_key, l.recommended_at, l.purchased,"
-                + " l.version, l.expires_at, r.published_result_id, r.publication_version,"
+                + " l.version, "
+                + EXPIRES_AT
+                + " AS expires_at, r.published_result_id, r.publication_version,"
                 + " e.record_id AS evaluated, e.rank_no, p.prize_per_game"
                 + " FROM lotto_record l JOIN lotto_round r ON r.round_no = l.round_no"
+                + " JOIN actor_subject s ON s.id = l.owner_subject_id"
                 + " LEFT JOIN winning_evaluation e ON e.record_id = l.id"
                 + " AND e.result_id = r.published_result_id AND e.record_version = l.version"
                 + " LEFT JOIN draw_prize p ON p.result_id = e.result_id AND p.rank_no = e.rank_no"
@@ -183,8 +200,23 @@ public class RecordHistoryQuery {
     return new RecordEvaluation("EVALUATED", revision, rank, prize);
   }
 
+  /**
+   * cursor에 담긴 회차(서명 확인 전). 회차를 고르지 않고 연 목록은 첫 쪽의 회차로 이어 간다(06 2.1절 "첫 페이지 시점을 기준으로"). 서명은 이 회차를 넣은
+   * 조건으로 다시 확인한다.
+   */
+  private static Integer cursorRound(String cursor) {
+    try {
+      String[] f =
+          new String(DECODER.decode(cursor.split("\\.", -1)[0]), StandardCharsets.UTF_8)
+              .split("\\|");
+      return f.length == 3 ? Integer.valueOf(f[2]) : null;
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
+  }
+
   private String encode(long subjectId, String filter, long lastId, long snapshot) {
-    String body = lastId + "|" + snapshot;
+    String body = lastId + "|" + snapshot + "|" + filter.substring(0, filter.indexOf('|'));
     String payload = ENCODER.encodeToString(body.getBytes(StandardCharsets.UTF_8));
     return payload + "." + ENCODER.encodeToString(sign(subjectId, filter, payload));
   }
@@ -193,7 +225,7 @@ public class RecordHistoryQuery {
     try {
       String[] parts = cursor.split("\\.", -1);
       if (parts.length != 2
-          || !MessageDigest.isEqual(sign(subjectId, filter, parts[0]), DECODER.decode(parts[1]))) {
+          || !signedByAnyKey(subjectId, filter, parts[0], DECODER.decode(parts[1]))) {
         throw invalidCursor();
       }
       String[] f = new String(DECODER.decode(parts[0]), StandardCharsets.UTF_8).split("\\|");
@@ -201,6 +233,18 @@ public class RecordHistoryQuery {
     } catch (IllegalArgumentException | ArrayIndexOutOfBoundsException e) {
       throw invalidCursor();
     }
+  }
+
+  /** 남아 있는 모든 키 버전으로 확인한다(03 6.6절). 키를 바꾼 뒤에도 열려 있던 목록 cursor가 이어진다. */
+  private boolean signedByAnyKey(long subjectId, String filter, String payload, byte[] signature) {
+    String message = "record-cursor|" + subjectId + "|" + filter + "|" + payload;
+    for (byte[] candidate :
+        secrets.commandToken().signWithAll(message.getBytes(StandardCharsets.UTF_8))) {
+      if (MessageDigest.isEqual(candidate, signature)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private byte[] sign(long subjectId, String filter, String payload) {

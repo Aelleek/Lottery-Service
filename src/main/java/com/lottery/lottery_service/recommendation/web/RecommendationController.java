@@ -4,6 +4,8 @@ import com.lottery.lottery_service.auth.GuestPrincipal;
 import com.lottery.lottery_service.auth.MemberPrincipal;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
+import com.lottery.lottery_service.common.number.DecimalVersion;
+import com.lottery.lottery_service.common.web.CanonicalUuid;
 import com.lottery.lottery_service.recommendation.RecommendationCommandService;
 import com.lottery.lottery_service.recommendation.RecommendationView;
 import com.lottery.lottery_service.recommendation.generator.RecommendationCondition;
@@ -12,7 +14,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -28,7 +29,6 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequestMapping("/api/v1")
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class RecommendationController {
 
   private static final int MAX_LIST = 45;
@@ -73,8 +73,8 @@ public class RecommendationController {
     UUID key;
     long version;
     try {
-      key = UUID.fromString(idempotencyKey);
-      version = Long.parseLong(input.scheduleVersion());
+      key = CanonicalUuid.parse(idempotencyKey);
+      version = DecimalVersion.parse(input.scheduleVersion());
     } catch (IllegalArgumentException e) {
       throw new BusinessException(ErrorCode.VALIDATION_FAILED, "입력 형식을 확인해 주세요.");
     }

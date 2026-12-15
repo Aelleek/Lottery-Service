@@ -8,12 +8,17 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import com.lottery.lottery_service.account.AccountStore;
 import com.lottery.lottery_service.account.GuestCredentialStore;
+import com.lottery.lottery_service.auth.OAuthProvider;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
+import com.lottery.lottery_service.common.job.JobProperties;
+import com.lottery.lottery_service.common.job.JobStore;
 import com.lottery.lottery_service.common.number.LottoNumbers;
 import com.lottery.lottery_service.recommendation.filter.DifferenceKindsFilter;
 import com.lottery.lottery_service.recommendation.filter.EndDigitSumFilter;
+import com.lottery.lottery_service.recommendation.filter.FilterContext;
 import com.lottery.lottery_service.recommendation.filter.GenerationFilterPipeline;
 import com.lottery.lottery_service.recommendation.filter.LowHighFilter;
 import com.lottery.lottery_service.recommendation.filter.OddEvenFilter;
@@ -22,6 +27,7 @@ import com.lottery.lottery_service.recommendation.filter.SameEndDigitFilter;
 import com.lottery.lottery_service.recommendation.filter.ThreeZoneFilter;
 import com.lottery.lottery_service.recommendation.generator.RecommendationCondition;
 import com.lottery.lottery_service.recommendation.generator.RecommendationGenerator;
+import com.lottery.lottery_service.record.PurchaseStore;
 import com.lottery.lottery_service.round.RoundStore;
 import com.lottery.lottery_service.round.domain.RoundSchedule;
 import com.lottery.lottery_service.stats.UsageEventStore;
@@ -33,7 +39,9 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.SplittableRandom;
+import java.util.UUID;
 import java.util.stream.IntStream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
@@ -42,6 +50,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 추천 한 번의 전체 흐름(생성 권한, 생성, 잠금 뒤 저장)을 MySQL에서 확인한다. */
 class RecommendationServiceMySqlTest extends MySqlContainerSupport {
@@ -71,13 +80,17 @@ class RecommendationServiceMySqlTest extends MySqlContainerSupport {
     jdbc = new JdbcTemplate(dataSource);
     for (String table :
         List.of(
+            "job",
             "usage_event",
             "recommendation_seen",
             "recommendation_item",
             "recommendation_request",
             "lotto_record",
+            "subject_claim",
             "guest_credential",
-            "actor_subject")) {
+            "oauth_account",
+            "actor_subject",
+            "member")) {
       jdbc.update("DELETE FROM " + table);
     }
     jdbc.update("UPDATE lotto_round SET published_result_id = NULL");
@@ -147,7 +160,7 @@ class RecommendationServiceMySqlTest extends MySqlContainerSupport {
             BusinessException.class,
             e -> assertThat(e.getCode()).isEqualTo(ErrorCode.GENERATION_BUSY));
     clock.set(T0.plusSeconds(1));
-    service.recommend(basic(3));
+    serviceWithHook(() -> {}).recommend(basic(3));
 
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recommendation_seen", Long.class))
         .isEqualTo(10);
@@ -274,6 +287,155 @@ class RecommendationServiceMySqlTest extends MySqlContainerSupport {
             e -> assertThat(e.getCode()).isEqualTo(ErrorCode.GENERATION_TIMEOUT));
   }
 
+  @Test
+  @DisplayName("조건을 바꾸거나 구매를 등록했다 취소한 뒤 다시 추천해도 같은 회차의 이전 조합은 계속 빠진다(T09)")
+  void earlierSetsStayExcludedAfterConditionChangeAndCancel() {
+    long memberSubject =
+        new AccountStore(jdbc, tm, clock).login(OAuthProvider.KAKAO, "t09").subjectId();
+    PurchaseStore purchases =
+        new PurchaseStore(
+            jdbc,
+            rounds,
+            new UsageEventStore(jdbc),
+            new JobStore(jdbc, tm, clock, new JobProperties(null, null)));
+    TransactionTemplate tx = new TransactionTemplate(tm);
+
+    service.recommend(
+        new RecommendCommand(
+            memberSubject, ROUND, 1, RecommendationCondition.none(), digest(1), digest(1)));
+    List<String> first = keysOf(memberSubject);
+    LottoNumbers bought = LottoNumbers.fromKey(first.get(0));
+    tx.executeWithoutResult(s -> purchases.register(memberSubject, ROUND, List.of(bought)));
+    Map<String, Object> record =
+        jdbc.queryForMap(
+            "SELECT BIN_TO_UUID(public_id) AS id, version FROM lotto_record"
+                + " WHERE owner_subject_id = ? AND numbers_key = ?",
+            memberSubject,
+            bought.key());
+    tx.executeWithoutResult(
+        s ->
+            purchases.cancel(
+                memberSubject,
+                UUID.fromString((String) record.get("id")),
+                ((Number) record.get("version")).longValue()));
+
+    clock.set(T0.plusSeconds(1));
+    service.recommend(
+        new RecommendCommand(
+            memberSubject,
+            ROUND,
+            1,
+            RecommendationCondition.of(List.of(bought.toList().get(0)), List.of()),
+            digest(2),
+            digest(2)));
+    clock.set(T0.plusSeconds(2));
+    serviceWithHook(() -> {})
+        .recommend(
+            new RecommendCommand(
+                memberSubject, ROUND, 1, RecommendationCondition.none(), digest(3), digest(3)));
+
+    List<String> seen =
+        jdbc.queryForList(
+            "SELECT numbers_key FROM recommendation_seen WHERE subject_id = ?",
+            String.class,
+            memberSubject);
+    assertThat(seen).hasSize(15).containsAll(first);
+    assertThat(
+            jdbc.queryForList(
+                "SELECT i.numbers_key FROM recommendation_item i JOIN recommendation_request r"
+                    + " ON r.id = i.request_id WHERE r.subject_id = ?",
+                String.class,
+                memberSubject))
+        .hasSize(15)
+        .doesNotHaveDuplicates()
+        .containsAll(first);
+  }
+
+  @Test
+  @DisplayName("비회원이 추천받은 뒤 회원에 귀속되면 그 회원의 다음 추천은 비회원 이력까지 합쳐 빼고, 기록은 각 주체에 따로 남는다(T13)")
+  void claimedGuestHistoryExcludedForMember() {
+    service.recommend(basic(1));
+    List<String> guestSets = keysOf(subject);
+    long memberSubject =
+        new AccountStore(jdbc, tm, clock).login(OAuthProvider.KAKAO, "t13").subjectId();
+    new com.lottery.lottery_service.account.SubjectClaimStore(jdbc, tm, clock)
+        .claim(subject, memberSubject);
+
+    clock.set(T0.plusSeconds(1));
+    serviceWithHook(() -> {})
+        .recommend(
+            new RecommendCommand(
+                memberSubject, ROUND, 1, RecommendationCondition.none(), digest(2), digest(2)));
+
+    List<String> memberSets = keysOf(memberSubject);
+    assertThat(memberSets).hasSize(5).doesNotContainAnyElementsOf(guestSets);
+    assertThat(keysOf(subject)).containsExactlyElementsOf(guestSets);
+  }
+
+  @Test
+  @DisplayName("두 회원이 같은 조합을 추천받아도 둘 다 저장된다. 중복 제외는 주체마다다(T08)")
+  void twoMembersMayReceiveSameSets() {
+    AccountStore accounts = new AccountStore(jdbc, tm, clock);
+    long first = accounts.login(OAuthProvider.KAKAO, "t08-a").subjectId();
+    long second = accounts.login(OAuthProvider.KAKAO, "t08-b").subjectId();
+
+    serviceWithHook(() -> {})
+        .recommend(
+            new RecommendCommand(
+                first, ROUND, 1, RecommendationCondition.none(), digest(1), digest(1)));
+    serviceWithHook(() -> {})
+        .recommend(
+            new RecommendCommand(
+                second, ROUND, 1, RecommendationCondition.none(), digest(2), digest(2)));
+
+    assertThat(keysOf(second)).hasSize(5).containsExactlyInAnyOrderElementsOf(keysOf(first));
+  }
+
+  @Test
+  @DisplayName("회원과 비회원의 기본 추천 1,000회(각 500회)의 모든 세트가 필터 7개를 통과하고 요청마다 필터 버전이 남는다(T34)")
+  void thousandBasicRecommendationsPassFilters() {
+    long memberSubject =
+        new AccountStore(jdbc, tm, clock).login(OAuthProvider.KAKAO, "t34").subjectId();
+    for (int i = 0; i < 500; i++) {
+      clock.set(T0.plusSeconds(i));
+      service.recommend(
+          new RecommendCommand(
+              memberSubject,
+              ROUND,
+              1,
+              RecommendationCondition.none(),
+              digest(10_000 + i),
+              digest(10_000 + i)));
+      service.recommend(basic(20_000 + i));
+    }
+
+    FilterContext context = new FilterContext(ROUND, java.util.Set.of());
+    List<String> keys =
+        jdbc.queryForList("SELECT numbers_key FROM recommendation_item", String.class);
+    assertThat(keys).hasSize(5_000);
+    assertThat(keys)
+        .allSatisfy(
+            k -> assertThat(filters.firstFailure(LottoNumbers.fromKey(k), context)).isEmpty());
+    assertThat(
+            jdbc.queryForList(
+                "SELECT DISTINCT CONCAT(generation_mode, ':', COALESCE(filter_version, '-'))"
+                    + " FROM recommendation_request",
+                String.class))
+        .singleElement()
+        .asString()
+        .startsWith("BASIC:")
+        .doesNotEndWith(":-");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recommendation_request", Long.class))
+        .isEqualTo(1_000);
+  }
+
+  private List<String> keysOf(long subjectId) {
+    return jdbc.queryForList(
+        "SELECT numbers_key FROM lotto_record WHERE owner_subject_id = ? ORDER BY id",
+        String.class,
+        subjectId);
+  }
+
   private RecommendationService serviceWith(RecommendationStore store) {
     return new RecommendationService(
         new GenerationLeaseStore(jdbc, tm, clock),
@@ -349,6 +511,112 @@ class RecommendationServiceMySqlTest extends MySqlContainerSupport {
         roundNo);
   }
 
+  @Test
+  @DisplayName("생성하는 동안 그 비회원이 로그인으로 귀속되면 저장하지 않는다(05 4절 3번)")
+  void claimDuringGenerationSupersedes() {
+    long member =
+        new com.lottery.lottery_service.account.AccountStore(jdbc, tm, clock)
+            .login(com.lottery.lottery_service.auth.OAuthProvider.KAKAO, "claimer")
+            .subjectId();
+    java.util.concurrent.atomic.AtomicBoolean claimed =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    RecommendationService racing =
+        serviceWithHook(
+            () -> {
+              if (claimed.compareAndSet(false, true)) {
+                new com.lottery.lottery_service.account.SubjectClaimStore(jdbc, tm, clock)
+                    .claim(subject, member);
+              }
+            });
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> racing.recommend(basic(7)))
+        .isInstanceOf(GenerationSupersededException.class);
+    assertThat(claimed).isTrue();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recommendation_request", Long.class))
+        .isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lotto_record", Long.class)).isZero();
+  }
+
+  @Test
+  @DisplayName("마감 전에 계산을 시작했어도 저장할 때 마감이 지났으면 ROUND_CHANGED이고 추천·기록은 저장하지 않는다(T06)")
+  void closeDuringGenerationSavesNothing() {
+    java.util.concurrent.atomic.AtomicBoolean closed =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    RecommendationService racing =
+        serviceWithHook(
+            () -> {
+              if (closed.compareAndSet(false, true)) {
+                jdbc.update(
+                    "UPDATE lotto_round SET sales_close_at = ? WHERE round_no = ?",
+                    LocalDateTime.ofInstant(rounds.dbNow().minusMillis(1), ZoneOffset.UTC),
+                    ROUND);
+              }
+            });
+
+    assertThatThrownBy(() -> racing.recommend(basic(8)))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getCode()).isEqualTo(ErrorCode.ROUND_CHANGED));
+    assertThat(closed).isTrue();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recommendation_request", Long.class))
+        .isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lotto_record", Long.class)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recommendation_seen", Long.class))
+        .isZero();
+  }
+
+  @Test
+  @DisplayName("생성하는 동안 그 회원이 탈퇴를 접수하면 저장하지 않는다(05 11절 3번)")
+  void withdrawalDuringGenerationSupersedes() {
+    com.lottery.lottery_service.account.MemberLogin login =
+        new com.lottery.lottery_service.account.AccountStore(jdbc, tm, clock)
+            .login(com.lottery.lottery_service.auth.OAuthProvider.KAKAO, "leaver");
+    java.util.concurrent.atomic.AtomicBoolean blocked =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    RecommendationService racing =
+        serviceWithHook(
+            () -> {
+              if (blocked.compareAndSet(false, true)) {
+                new com.lottery.lottery_service.account.withdrawal.WithdrawalService(
+                        jdbc,
+                        tm,
+                        new com.lottery.lottery_service.common.job.JobStore(
+                            jdbc,
+                            tm,
+                            clock,
+                            new com.lottery.lottery_service.common.job.JobProperties(null, null)),
+                        clock)
+                    .block(login.memberId());
+              }
+            });
+    RecommendCommand command =
+        new RecommendCommand(
+            login.subjectId(), ROUND, 1, RecommendationCondition.none(), digest(8), digest(8));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> racing.recommend(command))
+        .isInstanceOf(GenerationSupersededException.class);
+    assertThat(blocked).isTrue();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recommendation_request", Long.class))
+        .isZero();
+  }
+
+  private RecommendationService serviceWithHook(Runnable duringGeneration) {
+    return new RecommendationService(
+        new GenerationLeaseStore(jdbc, tm, clock),
+        new RecommendationStore(jdbc),
+        rounds,
+        new PublishedFirstPrizes(jdbc),
+        filters,
+        new RecommendationGenerator(
+            new SplittableRandom(5),
+            () -> {
+              duringGeneration.run();
+              return System.nanoTime();
+            }),
+        new UsageEventStore(jdbc),
+        tm);
+  }
+
   private RecommendCommand basic(int key) {
     return new RecommendCommand(
         subject, ROUND, 1, RecommendationCondition.none(), digest(key), digest(key));
@@ -357,6 +625,8 @@ class RecommendationServiceMySqlTest extends MySqlContainerSupport {
   private static byte[] digest(int value) {
     byte[] b = new byte[32];
     b[0] = (byte) value;
+    b[1] = (byte) (value >>> 8);
+    b[2] = (byte) (value >>> 16);
     return b;
   }
 }

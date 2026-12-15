@@ -9,21 +9,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lottery.lottery_service.account.AccountStore;
 import com.lottery.lottery_service.auth.MemberPrincipal;
 import com.lottery.lottery_service.auth.OAuthProvider;
 import com.lottery.lottery_service.support.MySqlContainerSupport;
+import com.lottery.lottery_service.support.OpenApiContract;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.session.Session;
 import org.springframework.session.SessionRepository;
@@ -31,10 +33,12 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.ObjectMapper;
 
 /** 탈퇴 API가 최근 재인증 없이는 받지 않는지 실제 보안 필터와 MySQL로 확인한다. */
 @SpringBootTest
 @AutoConfigureMockMvc
+@Import(OpenApiContract.Config.class)
 class AccountWebMySqlTest extends MySqlContainerSupport {
 
   private static final String DB = "account_web";
@@ -57,7 +61,6 @@ class AccountWebMySqlTest extends MySqlContainerSupport {
     registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
     registry.add("spring.flyway.enabled", () -> "true");
     registry.add("spring.session.jdbc.initialize-schema", () -> "never");
-    registry.add("lottery.api-v1.enabled", () -> "true");
     registry.add("server.servlet.session.cookie.name", () -> "__Host-lottery_session");
   }
 
@@ -68,7 +71,8 @@ class AccountWebMySqlTest extends MySqlContainerSupport {
         MemberPrincipal.of(accounts.login(OAuthProvider.NAVER, "leaver"), OAuthProvider.NAVER);
     MvcResult state =
         mvc.perform(get("/api/v1/session").with(oauth2Login().oauth2User(member))).andReturn();
-    String csrf = json.readTree(state.getResponse().getContentAsString()).get("csrfToken").asText();
+    String csrf =
+        json.readTree(state.getResponse().getContentAsString()).get("csrfToken").asString();
     String setCookie = state.getResponse().getHeader("Set-Cookie");
     Cookie session =
         new Cookie(
@@ -87,7 +91,7 @@ class AccountWebMySqlTest extends MySqlContainerSupport {
                     .getResponse()
                     .getContentAsString())
             .get("token")
-            .asText();
+            .asString();
 
     mvc.perform(
             delete("/api/v1/me/account")
@@ -95,9 +99,7 @@ class AccountWebMySqlTest extends MySqlContainerSupport {
                 .with(oauth2Login().oauth2User(member))
                 .header("X-CSRF-TOKEN", csrf)
                 .header("X-Command-Token", token)
-                .header("Idempotency-Key", UUID.randomUUID().toString())
-                .contentType("application/json")
-                .content("{\"expectedVersion\":\"0\"}"))
+                .header("Idempotency-Key", UUID.randomUUID().toString()))
         .andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value("REAUTH_REQUIRED"));
     assertThat(
@@ -113,7 +115,8 @@ class AccountWebMySqlTest extends MySqlContainerSupport {
         MemberPrincipal.of(accounts.login(OAuthProvider.NAVER, "leaver-ok"), OAuthProvider.NAVER);
     MvcResult state =
         mvc.perform(get("/api/v1/session").with(oauth2Login().oauth2User(member))).andReturn();
-    String csrf = json.readTree(state.getResponse().getContentAsString()).get("csrfToken").asText();
+    String csrf =
+        json.readTree(state.getResponse().getContentAsString()).get("csrfToken").asString();
     String setCookie = state.getResponse().getHeader("Set-Cookie");
     String cookieValue = setCookie.substring(setCookie.indexOf('=') + 1, setCookie.indexOf(';'));
     Cookie session = new Cookie("__Host-lottery_session", cookieValue);
@@ -136,7 +139,7 @@ class AccountWebMySqlTest extends MySqlContainerSupport {
                     .getResponse()
                     .getContentAsString())
             .get("token")
-            .asText();
+            .asString();
 
     mvc.perform(
             delete("/api/v1/me/account")
@@ -144,9 +147,7 @@ class AccountWebMySqlTest extends MySqlContainerSupport {
                 .with(oauth2Login().oauth2User(member))
                 .header("X-CSRF-TOKEN", csrf)
                 .header("X-Command-Token", token)
-                .header("Idempotency-Key", UUID.randomUUID().toString())
-                .contentType("application/json")
-                .content("{\"expectedVersion\":\"0\"}"))
+                .header("Idempotency-Key", UUID.randomUUID().toString()))
         .andExpect(status().isAccepted())
         .andExpect(header().string("Cache-Control", "no-store"))
         .andExpect(jsonPath("$.status").value("PROCESSING"))
@@ -157,6 +158,68 @@ class AccountWebMySqlTest extends MySqlContainerSupport {
                 "SELECT state FROM member WHERE id = ?", String.class, member.memberId()))
         .isEqualTo("WITHDRAWING");
     assertThat(sessions.findById(sessionId)).isNull();
+  }
+
+  @Test
+  @DisplayName("T62: 다른 계정으로 돌아와 재인증을 마치지 못한 세션과 6분 전에 재인증한 세션의 탈퇴는 모두 403이고, 세션과 회원은 그대로다")
+  void withdrawRejectsUnfinishedOrStaleReauthentication() throws Exception {
+    assertWithdrawRejectedAndSessionKept("reauth-other", false);
+    assertWithdrawRejectedAndSessionKept("reauth-stale", true);
+  }
+
+  private void assertWithdrawRejectedAndSessionKept(
+      String providerUserId, boolean staleReauthentication) throws Exception {
+    MemberPrincipal member =
+        MemberPrincipal.of(
+            accounts.login(OAuthProvider.KAKAO, providerUserId), OAuthProvider.KAKAO);
+    MvcResult state =
+        mvc.perform(get("/api/v1/session").with(oauth2Login().oauth2User(member))).andReturn();
+    String csrf =
+        json.readTree(state.getResponse().getContentAsString()).get("csrfToken").asString();
+    String setCookie = state.getResponse().getHeader("Set-Cookie");
+    String cookieValue = setCookie.substring(setCookie.indexOf('=') + 1, setCookie.indexOf(';'));
+    Cookie session = new Cookie("__Host-lottery_session", cookieValue);
+    String sessionId =
+        new String(java.util.Base64.getDecoder().decode(cookieValue), StandardCharsets.UTF_8);
+    Session stored = sessions.findById(sessionId);
+    if (staleReauthentication) {
+      stored.setAttribute(
+          "com.lottery.lottery_service.auth.Reauthentication.completedAt",
+          Instant.now().minus(Duration.ofMinutes(6)));
+    } else {
+      stored.setAttribute(
+          "com.lottery.lottery_service.auth.Reauthentication.pendingMemberId", member.memberId());
+    }
+    saveSession(stored);
+    String token =
+        json.readTree(
+                mvc.perform(
+                        post("/api/v1/command-tokens")
+                            .cookie(session)
+                            .with(oauth2Login().oauth2User(member))
+                            .header("X-CSRF-TOKEN", csrf)
+                            .contentType("application/json")
+                            .content("{\"operation\":\"WITHDRAW\"}"))
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString())
+            .get("token")
+            .asString();
+
+    mvc.perform(
+            delete("/api/v1/me/account")
+                .cookie(session)
+                .with(oauth2Login().oauth2User(member))
+                .header("X-CSRF-TOKEN", csrf)
+                .header("X-Command-Token", token)
+                .header("Idempotency-Key", UUID.randomUUID().toString()))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("REAUTH_REQUIRED"));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT state FROM member WHERE id = ?", String.class, member.memberId()))
+        .isEqualTo("ACTIVE");
+    assertThat(sessions.findById(sessionId)).isNotNull();
   }
 
   @SuppressWarnings("unchecked")

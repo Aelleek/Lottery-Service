@@ -13,8 +13,10 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -74,6 +76,25 @@ public class JobStore {
   }
 
   /**
+   * DEAD로 끝난 job을 처음 상태로 되돌려 다시 실행하게 한다. 진행 위치와 시도 횟수를 지우고 payload를 바꾼다.
+   *
+   * @return 되돌렸으면 {@code true}. 그 job이 없거나 DEAD가 아니면 {@code false}
+   */
+  public boolean restartDead(
+      String type, String dedupeKey, String payloadJson, Instant availableAt) {
+    return jdbc.update(
+            "UPDATE job SET state = 'READY', payload = ?, cursor_json = NULL, available_at = ?,"
+                + " attempt_count = 0, cancel_requested = FALSE, last_error_code = NULL,"
+                + " finished_at = NULL, lease_token = NULL, lease_until = NULL"
+                + " WHERE job_type = ? AND dedupe_key = ? AND state = 'DEAD'",
+            payloadJson,
+            utc(availableAt),
+            type,
+            dedupeKey.getBytes(StandardCharsets.UTF_8))
+        == 1;
+  }
+
+  /**
    * 처리할 때가 된 job 하나를 가져가 RUNNING으로 바꾸고 새 lease를 준다. 다른 worker가 잠근 행은 건너뛴다.
    *
    * @return 가져간 job. 처리할 job이 없으면 빈 값
@@ -85,19 +106,41 @@ public class JobStore {
     return tx.execute(status -> claimInTransaction(types));
   }
 
+  /**
+   * 받을 job을 한 상태씩 고른다. 상태를 하나로 정해야 {@code ix_job_due(state, available_at, id)} 순서로 읽고 첫 행에서 멈춘다. 두
+   * 상태를 한 번에 고르면 실행할 수 있는 job을 모두 읽어 정렬하며 모두 잠근다.
+   */
+  static final String CLAIM_SQL =
+      "SELECT id, available_at FROM job FORCE INDEX (ix_job_due) WHERE state = ?"
+          + " AND job_type IN (%s)"
+          + " AND available_at <= ?"
+          + " ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED";
+
+  private static boolean earlier(Map<String, Object> a, Map<String, Object> b) {
+    int byTime =
+        ((LocalDateTime) a.get("available_at")).compareTo((LocalDateTime) b.get("available_at"));
+    return byTime != 0
+        ? byTime < 0
+        : ((Number) a.get("id")).longValue() < ((Number) b.get("id")).longValue();
+  }
+
   private Optional<JobLease> claimInTransaction(List<String> types) {
     Instant now = clock.instant();
     String placeholders = String.join(",", types.stream().map(t -> "?").toList());
-    List<Object> params = new ArrayList<>(types);
+    List<Object> params = new ArrayList<>();
+    params.add(null);
+    params.addAll(types);
     params.add(utc(now));
-    List<Long> ids =
-        jdbc.queryForList(
-            "SELECT id FROM job WHERE state IN ('READY','RETRY_WAIT') AND job_type IN ("
-                + placeholders
-                + ") AND available_at <= ? ORDER BY available_at, id LIMIT 1"
-                + " FOR UPDATE SKIP LOCKED",
-            Long.class,
-            params.toArray());
+    Map<String, Object> best = null;
+    for (String state : List.of("READY", "RETRY_WAIT")) {
+      params.set(0, state);
+      List<Map<String, Object>> head =
+          jdbc.queryForList(CLAIM_SQL.formatted(placeholders), params.toArray());
+      if (!head.isEmpty() && (best == null || earlier(head.get(0), best))) {
+        best = head.get(0);
+      }
+    }
+    List<Long> ids = best == null ? List.of() : List.of(((Number) best.get("id")).longValue());
     if (ids.isEmpty()) {
       return Optional.empty();
     }
@@ -127,6 +170,44 @@ public class JobStore {
             lease.id(),
             bytes(lease.token()),
             utc(clock.instant()));
+    requireHeld(lease, changed);
+  }
+
+  /**
+   * lease를 지금부터 다시 lease 길이만큼 늘린다. 한 걸음이 오래 걸리는 job(발송 슬롯)이 일하는 중에 회수되지 않게 한다. lease가 아직 자기 것이고 만료
+   * 전일 때만 늘린다.
+   *
+   * @throws LeaseLostException lease를 잃었을 때
+   */
+  public void renewLease(JobLease lease) {
+    Instant now = clock.instant();
+    int changed =
+        jdbc.update(
+            "UPDATE job SET lease_until = ? WHERE id = ? AND state = 'RUNNING'"
+                + " AND lease_token = ? AND lease_until > ?",
+            utc(now.plus(properties.leaseDuration())),
+            lease.id(),
+            bytes(lease.token()),
+            utc(now));
+    requireHeld(lease, changed);
+  }
+
+  /**
+   * job 결과 요약(오류 코드와 결과 JSON)을 남긴다. 다른 저장과 같이 lease가 자기 것이고 만료 전일 때만 바꾼다.
+   *
+   * @throws LeaseLostException lease를 잃었을 때
+   */
+  public void saveResult(JobLease lease, String errorCode, String resultJson) {
+    Instant now = clock.instant();
+    int changed =
+        jdbc.update(
+            "UPDATE job SET last_error_code = ?, cursor_json = ? WHERE id = ? AND state = 'RUNNING'"
+                + " AND lease_token = ? AND lease_until > ?",
+            errorCode,
+            resultJson,
+            lease.id(),
+            bytes(lease.token()),
+            utc(now));
     requireHeld(lease, changed);
   }
 
@@ -204,10 +285,20 @@ public class JobStore {
    * @return 회수한 job
    */
   public List<RecoveredJob> recoverExpired() {
-    return tx.execute(status -> recoverInTransaction());
+    return recoverExpired(job -> {});
   }
 
-  private List<RecoveredJob> recoverInTransaction() {
+  /**
+   * {@link #recoverExpired()}와 같고, 회수한 job마다 {@code onRecovered}를 같은 트랜잭션에서 부른다. 그것이 실패하면 회수 전체를
+   * 되돌려 다음 회수에서 다시 한다.
+   *
+   * @return 회수한 job
+   */
+  public List<RecoveredJob> recoverExpired(Consumer<RecoveredJob> onRecovered) {
+    return tx.execute(status -> recoverInTransaction(onRecovered));
+  }
+
+  private List<RecoveredJob> recoverInTransaction(Consumer<RecoveredJob> onRecovered) {
     Instant now = clock.instant();
     List<Object[]> expired =
         jdbc.query(
@@ -233,7 +324,9 @@ public class JobStore {
       if (next == JobState.DEAD) {
         enqueueDeadAlert(id, type, now);
       }
-      recovered.add(new RecoveredJob(id, type, next, attempts));
+      RecoveredJob job = new RecoveredJob(id, type, next, attempts);
+      onRecovered.accept(job);
+      recovered.add(job);
     }
     return recovered;
   }
@@ -244,7 +337,7 @@ public class JobStore {
     }
     enqueue(
         OPERATOR_ALERT,
-        "job-dead:" + jobId,
+        "job-dead:" + jobId + ":" + now.toEpochMilli(),
         "{\"kind\":\"JOB_DEAD\",\"jobId\":" + jobId + "}",
         now);
   }

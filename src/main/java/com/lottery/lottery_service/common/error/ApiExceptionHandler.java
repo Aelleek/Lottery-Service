@@ -2,8 +2,10 @@ package com.lottery.lottery_service.common.error;
 
 import com.lottery.lottery_service.common.number.InvalidLottoNumberException;
 import com.lottery.lottery_service.common.web.RequestIdFilter;
+import com.lottery.lottery_service.common.web.SecuritySignals;
 import com.lottery.lottery_service.recommendation.CommandInProgressException;
 import jakarta.servlet.http.HttpServletRequest;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -12,10 +14,13 @@ import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.TypeMismatchException;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
@@ -27,7 +32,8 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /**
- * 업무 예외와 입력 오류를 openapi {@code Error} 형식으로 바꾼다. 429와 503에 재시도 시각이 있으면 {@code Retry-After}를 붙인다.
+ * 업무 예외와 입력 오류를 openapi {@code Error} 형식으로 바꾼다. 다시 시도할 수 있는 429와 503에는 {@code Retry-After}를 붙인다(시각을
+ * 모르면 종류별 기본값). 요청의 {@code Accept}와 상관없이 JSON으로 답한다.
  *
  * <p>그 밖의 예외는 상태가 정해진 4xx면 그 상태로, 나머지는 500 {@code INTERNAL_ERROR}로 답한다. 인증·인가 예외는 Spring Security가
  * 처리하도록 다시 던진다.
@@ -45,12 +51,14 @@ public class ApiExceptionHandler {
   static final String FORBIDDEN_MESSAGE = "허용되지 않은 요청입니다.";
 
   private final Clock clock;
+  private final SecuritySignals signals;
 
   /** 업무 예외를 그 코드의 상태와 본문으로 응답한다. */
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<ErrorResponse> handleBusiness(
       BusinessException e, HttpServletRequest request) {
     log.debug("business error code={}", e.getCode());
+    signals.record(e.getCode(), request.getRequestURI());
     return respond(
         e.getCode(),
         e.getCode().status(),
@@ -60,12 +68,12 @@ public class ApiExceptionHandler {
         request);
   }
 
-  /** 요청 본문 검증 실패. 위치와 제약 이름만 돌려준다. */
   /** 같은 요청이 처리 중이면 202와 본인 작업 조회 주소를 준다(06 1.1절, openapi {@code Accepted}). */
   @ExceptionHandler(CommandInProgressException.class)
   public ResponseEntity<Map<String, Object>> handleInProgress(CommandInProgressException e) {
     String id = e.operationPublicId().toString();
     return ResponseEntity.status(HttpStatus.ACCEPTED)
+        .contentType(MediaType.APPLICATION_JSON)
         .body(
             Map.of(
                 "operationId",
@@ -78,6 +86,7 @@ public class ApiExceptionHandler {
                 clock.instant().toString()));
   }
 
+  /** 요청 본문 검증 실패. 위치와 제약 이름만 돌려준다. */
   @ExceptionHandler(MethodArgumentNotValidException.class)
   public ResponseEntity<ErrorResponse> handleInvalidBody(
       MethodArgumentNotValidException e, HttpServletRequest request) {
@@ -113,16 +122,32 @@ public class ApiExceptionHandler {
         request);
   }
 
+  /** 조회 변수·경로 변수의 타입이 맞지 않음(예: 회차에 숫자가 아닌 값). 보낸 값은 응답과 로그에 싣지 않는다. */
+  @ExceptionHandler(TypeMismatchException.class)
+  public ResponseEntity<ErrorResponse> handleTypeMismatch(
+      TypeMismatchException e, HttpServletRequest request) {
+    return respond(
+        ErrorCode.VALIDATION_FAILED,
+        HttpStatus.BAD_REQUEST,
+        VALIDATION_MESSAGE,
+        false,
+        ErrorDetails.empty(),
+        request);
+  }
+
   /** 번호 규칙 위반(범위, 개수, 중복). 입력한 번호는 응답에 다시 싣지 않는다. */
   @ExceptionHandler(InvalidLottoNumberException.class)
   public ResponseEntity<ErrorResponse> handleInvalidNumbers(
       InvalidLottoNumberException e, HttpServletRequest request) {
     return respond(
         ErrorCode.VALIDATION_FAILED,
-        HttpStatus.UNPROCESSABLE_ENTITY,
+        HttpStatus.UNPROCESSABLE_CONTENT,
         NUMBERS_MESSAGE,
         false,
-        ErrorDetails.empty(),
+        e.paths().isEmpty()
+            ? ErrorDetails.empty()
+            : ErrorDetails.fieldErrors(
+                e.paths().stream().map(p -> new FieldErrorDetail(p, "INVALID_NUMBERS")).toList()),
         request);
   }
 
@@ -139,9 +164,11 @@ public class ApiExceptionHandler {
     HttpStatusCode declared = declaredStatus(e);
     if (declared != null && declared.is4xxClientError()) {
       ErrorCode code = clientErrorCode(declared);
-      return respond(code, declared, clientMessage(code), false, ErrorDetails.empty(), request);
+      ResponseEntity<ErrorResponse> response =
+          respond(code, declared, clientMessage(code), false, ErrorDetails.empty(), request);
+      return withProtocolHeaders(response, e);
     }
-    log.error("unhandled error requestId={}", RequestIdFilter.requestIdOf(request), e);
+    logUnexpected(e, request);
     return respond(
         ErrorCode.INTERNAL_ERROR,
         ErrorCode.INTERNAL_ERROR.status(),
@@ -149,6 +176,25 @@ public class ApiExceptionHandler {
         false,
         ErrorDetails.empty(),
         request);
+  }
+
+  /**
+   * DB 예외는 메시지와 원인 체인에 SQL 값(번호 조합, 전화번호 암호문 등)이 실릴 수 있어 종류와 SQL 상태 코드만 남긴다(2026-11-09 Q10). 원인은
+   * requestId와 SQL 상태로 찾는다.
+   */
+  private static void logUnexpected(Exception e, HttpServletRequest request) {
+    String requestId = RequestIdFilter.requestIdOf(request);
+    SQLException sql = ExceptionLogs.sqlCause(e);
+    if (e instanceof DataAccessException || sql != null) {
+      log.error(
+          "unhandled db error requestId={} type={} sqlState={} errorCode={}",
+          requestId,
+          e.getClass().getSimpleName(),
+          sql == null ? null : sql.getSQLState(),
+          sql == null ? null : sql.getErrorCode());
+      return;
+    }
+    log.error("unhandled error requestId={}", requestId, e);
   }
 
   private static HttpStatusCode declaredStatus(Exception e) {
@@ -187,14 +233,46 @@ public class ApiExceptionHandler {
       HttpServletRequest request) {
     ErrorResponse body =
         new ErrorResponse(code, message, retryable, RequestIdFilter.requestIdOf(request), details);
-    ResponseEntity.BodyBuilder builder = ResponseEntity.status(status);
-    if ((status.value() == HttpStatus.TOO_MANY_REQUESTS.value()
-            || status.value() == HttpStatus.SERVICE_UNAVAILABLE.value())
-        && details != null
-        && details.retryAt() != null) {
-      builder.header(HttpHeaders.RETRY_AFTER, Long.toString(secondsUntil(details.retryAt())));
+    ResponseEntity.BodyBuilder builder =
+        ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON);
+    if (status.value() == HttpStatus.TOO_MANY_REQUESTS.value()
+        || status.value() == HttpStatus.SERVICE_UNAVAILABLE.value()) {
+      if (details != null && details.retryAt() != null) {
+        builder.header(HttpHeaders.RETRY_AFTER, Long.toString(secondsUntil(details.retryAt())));
+      } else if (retryable) {
+        builder.header(HttpHeaders.RETRY_AFTER, Long.toString(defaultRetryAfter(code)));
+      }
     }
     return builder.body(body);
+  }
+
+  /**
+   * 다시 시도할 시각을 모르는 429·503의 기본 {@code Retry-After} 초(06 1절). 계산 지연 2초, 일정 미확인 60초, 그 밖의 일시 오류와 관리자
+   * 명령 처리 중은 5초다. 초기 설정값이다.
+   */
+  static long defaultRetryAfter(ErrorCode code) {
+    return switch (code) {
+      case GENERATION_TIMEOUT -> 2;
+      case SCHEDULE_UNAVAILABLE -> 60;
+      default -> 5;
+    };
+  }
+
+  /** 405의 Allow, 415의 Accept처럼 Spring이 그 4xx에 붙인 프로토콜 헤더만 옮긴다. */
+  private static ResponseEntity<ErrorResponse> withProtocolHeaders(
+      ResponseEntity<ErrorResponse> response, Exception e) {
+    if (!(e instanceof org.springframework.web.ErrorResponse standard)) {
+      return response;
+    }
+    HttpHeaders headers = new HttpHeaders();
+    headers.putAll(response.getHeaders());
+    for (String name : new String[] {HttpHeaders.ALLOW, HttpHeaders.ACCEPT}) {
+      List<String> values = standard.getHeaders().get(name);
+      if (values != null && !values.isEmpty()) {
+        headers.put(name, values);
+      }
+    }
+    return new ResponseEntity<>(response.getBody(), headers, response.getStatusCode());
   }
 
   private long secondsUntil(Instant retryAt) {

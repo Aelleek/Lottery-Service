@@ -3,6 +3,8 @@ package com.lottery.lottery_service.notification.web;
 import com.lottery.lottery_service.auth.MemberPrincipal;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
+import com.lottery.lottery_service.common.number.DecimalVersion;
+import com.lottery.lottery_service.common.web.CanonicalUuid;
 import com.lottery.lottery_service.common.web.RequestSubject;
 import com.lottery.lottery_service.notification.verify.ContactCipher;
 import com.lottery.lottery_service.notification.verify.PhoneMask;
@@ -12,7 +14,6 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -30,7 +31,6 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequestMapping("/api/v1")
-@ConditionalOnProperty(prefix = "lottery.api-v1", name = "enabled", havingValue = "true")
 public class PreferenceController {
 
   private final JdbcTemplate jdbc;
@@ -70,9 +70,9 @@ public class PreferenceController {
     long expected;
     long verified;
     try {
-      key = UUID.fromString(idempotencyKey);
-      expected = Long.parseLong(input.expectedVersion());
-      verified = Long.parseLong(input.verifiedContactVersion());
+      key = CanonicalUuid.parse(idempotencyKey);
+      expected = DecimalVersion.parse(input.expectedVersion());
+      verified = DecimalVersion.parse(input.verifiedContactVersion());
     } catch (IllegalArgumentException | NullPointerException e) {
       throw new BusinessException(ErrorCode.VALIDATION_FAILED, "입력 형식을 확인해 주세요.");
     }
@@ -108,6 +108,11 @@ public class PreferenceController {
   }
 
   private Preference load(long memberId) {
+    return load(jdbc, cipher, memberId);
+  }
+
+  /** 회원의 지금 알림 설정을 읽는다. 번호는 가린 값만 준다. */
+  static Preference load(JdbcTemplate jdbc, ContactCipher cipher, long memberId) {
     List<Map<String, Object>> rows =
         jdbc.queryForList(
             "SELECT c.address_ciphertext, c.verified_at, c.version, c.notify_enabled,"

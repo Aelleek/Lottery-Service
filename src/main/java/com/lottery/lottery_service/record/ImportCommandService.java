@@ -7,6 +7,7 @@ import com.lottery.lottery_service.common.command.CommandResultLoader;
 import com.lottery.lottery_service.common.command.CommandStart;
 import com.lottery.lottery_service.common.command.CommandToken;
 import com.lottery.lottery_service.common.command.CommandTokenCodec;
+import com.lottery.lottery_service.common.db.RetryingTransactionTemplate;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.recommendation.CommandInProgressException;
@@ -22,8 +23,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 비회원 기록 가져오기 명령(05 4절 4번, D-058). 귀속 전체를 가져오는 job을 등록하고 명령은 바로 끝낸다. 결과는 명령 조회로 보고, job이 끝나기 전에는 처리
- * 중(202)으로 답한다. 같은 귀속은 job이 한 번만 등록된다.
+ * 비회원 기록 가져오기 명령(05 4절 4번, D-058). 귀속 전체를 가져오는 job을 등록하고 명령은 바로 끝낸다. 결과는 명령 조회로 보고, job이 끝나기 전 조회는
+ * 200 PROCESSING이다. 같은 귀속은 job이 한 번만 등록된다.
  */
 @Component
 public class ImportCommandService implements CommandResultLoader {
@@ -51,7 +52,7 @@ public class ImportCommandService implements CommandResultLoader {
     this.operations = operations;
     this.jobs = jobs;
     this.jdbc = jdbc;
-    this.tx = new TransactionTemplate(transactionManager);
+    this.tx = new RetryingTransactionTemplate(transactionManager);
   }
 
   /**
@@ -134,8 +135,10 @@ public class ImportCommandService implements CommandResultLoader {
                 + " JOIN lotto_record t ON t.id = i.target_record_id"
                 + " JOIN lotto_round r ON r.round_no = t.round_no"
                 + " JOIN subject_claim c ON c.id = i.claim_id"
-                + " WHERE i.claim_id = ? AND i.outcome IN ('CREATED','MERGED')"
-                + " AND c.imported_at IS NOT NULL AND c.imported_at >= COALESCE(r.cutoff_close_at, r.sales_close_at)"
+                + " WHERE i.claim_id = ? AND ((i.outcome = 'CREATED'"
+                + " AND t.created_at >= COALESCE(r.cutoff_close_at, r.sales_close_at))"
+                + " OR (i.outcome = 'MERGED' AND c.imported_at IS NOT NULL"
+                + " AND c.imported_at >= COALESCE(r.cutoff_close_at, r.sales_close_at)))"
                 + " ORDER BY t.round_no",
             Integer.class,
             claimId);

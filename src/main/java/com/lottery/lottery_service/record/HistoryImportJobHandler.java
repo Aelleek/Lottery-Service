@@ -1,14 +1,15 @@
 package com.lottery.lottery_service.record;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lottery.lottery_service.common.job.JobHandler;
 import com.lottery.lottery_service.common.job.JobLease;
 import com.lottery.lottery_service.common.job.JobStep;
 import com.lottery.lottery_service.common.job.JobStore;
 import java.time.Clock;
+import java.time.Instant;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 비회원 기록 가져오기 job(05 4절 4번). 사용자가 가져오기를 확인하면 {@link #start}로 등록하고, 묶음마다 마지막 원본 기록 ID를 진행 위치로 남긴다.
@@ -36,16 +37,16 @@ public class HistoryImportJobHandler implements JobHandler {
   }
 
   /**
-   * 가져오기를 시작한다. 같은 귀속의 job은 한 번만 등록된다. 요청한 회원 주체를 함께 남겨 실행 때 귀속의 당사자인지 다시 본다.
+   * 가져오기를 시작한다. 같은 귀속의 job은 한 번만 등록되고, 그 job이 실패(DEAD)로 끝났으면 다시 실행한다. 요청한 회원 주체를 함께 남겨 실행 때 귀속의
+   * 당사자인지 다시 본다.
    *
-   * @return 새로 등록했으면 {@code true}
+   * @return 새로 등록했거나 다시 실행하게 했으면 {@code true}
    */
   public boolean start(long memberSubjectId, long claimId) {
-    return jobs.enqueue(
-        JOB,
-        "claim:" + claimId,
-        "{\"claimId\":" + claimId + ",\"memberSubjectId\":" + memberSubjectId + "}",
-        clock.instant());
+    String key = "claim:" + claimId;
+    String payload = "{\"claimId\":" + claimId + ",\"memberSubjectId\":" + memberSubjectId + "}";
+    Instant now = clock.instant();
+    return jobs.enqueue(JOB, key, payload, now) || jobs.restartDead(JOB, key, payload, now);
   }
 
   @Override
@@ -66,7 +67,7 @@ public class HistoryImportJobHandler implements JobHandler {
         return new JobStep.Done();
       }
       return new JobStep.Continue("{\"lastSourceId\":" + batch.lastSourceId() + "}");
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       throw new IllegalStateException("invalid job json", e);
     }
   }

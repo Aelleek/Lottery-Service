@@ -3,9 +3,6 @@ package com.lottery.lottery_service.admin.mfa;
 import static com.lottery.lottery_service.common.db.DbValues.instant;
 import static com.lottery.lottery_service.common.db.DbValues.utc;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.common.job.JobStore;
@@ -29,6 +26,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 관리자 다중 요소 인증(D-047, 03 6.3). 인증 앱 비밀값은 {@code admin-mfa} 키로 암호화해 {@code admin_grant}에 둔다.
@@ -161,16 +161,31 @@ public class AdminMfaStore {
         });
   }
 
+  /** 지금 잠겨 있으면 잠금이 풀리는 시각. 잠금 응답의 다시 시도할 시각에 쓴다. */
+  public Optional<Instant> lockedUntil(long memberId) {
+    Instant now = clock.instant();
+    return jdbc
+        .query(
+            "SELECT mfa_locked_until FROM admin_grant WHERE member_id = ? AND revoked_at IS NULL",
+            (rs, n) -> toInstant(rs.getObject(1, LocalDateTime.class)),
+            memberId)
+        .stream()
+        .filter(until -> until != null && now.isBefore(until))
+        .findFirst();
+  }
+
   /**
    * 등록을 지운다. 기기를 잃었거나 복구 코드를 다 썼을 때 ADMIN이 사유와 감사 기록을 남기며 부른다(C-33).
    *
-   * @return 바꾼 행 수. 회수되지 않은 관리자 권한이 없으면 0
+   * <p>회수된 권한에도 지운다(07 7절 "권한을 회수하고 2차 인증을 초기화한다"는 회수 뒤에 할 수 있어야 한다).
+   *
+   * @return 바꾼 행 수. 관리자 권한 행이 없으면 0
    */
   public int reset(long memberId) {
     return jdbc.update(
         "UPDATE admin_grant SET mfa_secret = NULL, mfa_key_version = NULL, mfa_enrolled_at = NULL,"
             + " mfa_last_step = NULL, mfa_failed_count = 0, mfa_locked_until = NULL,"
-            + " mfa_recovery_hashes = NULL WHERE member_id = ? AND revoked_at IS NULL",
+            + " mfa_recovery_hashes = NULL WHERE member_id = ?",
         memberId);
   }
 
@@ -220,10 +235,17 @@ public class AdminMfaStore {
           "UPDATE admin_grant SET mfa_failed_count = 0, mfa_locked_until = ? WHERE member_id = ?",
           utc(now.plus(LOCK)),
           memberId);
+      String role =
+          jdbc.queryForObject(
+              "SELECT role FROM admin_grant WHERE member_id = ?", String.class, memberId);
       jobs.enqueue(
           "OPERATOR_ALERT",
           "admin-mfa-locked:" + UUID.randomUUID(),
-          "{\"kind\":\"ADMIN_MFA_LOCKED\",\"lockMinutes\":" + LOCK.toMinutes() + "}",
+          "{\"kind\":\"ADMIN_MFA_LOCKED\",\"lockMinutes\":"
+              + LOCK.toMinutes()
+              + ",\"role\":\""
+              + role
+              + "\"}",
           now);
       return Outcome.LOCKED;
     }
@@ -258,7 +280,7 @@ public class AdminMfaStore {
     return value == null ? null : instant(value);
   }
 
-  private static byte[] aad(long memberId) {
+  static byte[] aad(long memberId) {
     return ("admin-mfa|" + memberId).getBytes(StandardCharsets.UTF_8);
   }
 
@@ -276,7 +298,7 @@ public class AdminMfaStore {
   private String write(List<String> hashes) {
     try {
       return json.writeValueAsString(hashes);
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       throw new IllegalStateException(e);
     }
   }
@@ -287,7 +309,7 @@ public class AdminMfaStore {
     }
     try {
       return json.readValue(value, STRINGS);
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       throw new IllegalStateException(e);
     }
   }

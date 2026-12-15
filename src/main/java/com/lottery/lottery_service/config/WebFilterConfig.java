@@ -4,6 +4,7 @@ import com.lottery.lottery_service.common.web.BodySizeFilter;
 import com.lottery.lottery_service.common.web.RateLimitFilter;
 import java.time.Clock;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -11,6 +12,7 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
 
 /** 보안 필터 체인보다 먼저 도는 요청 제한과 본문 크기 제한을 등록한다. 세션·DB를 읽기 전에 거른다. */
 @Configuration
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 public class WebFilterConfig {
 
   /** IP별 요청 제한. */

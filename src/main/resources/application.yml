@@ -11,6 +11,19 @@ spring:
   flyway:
     enabled: true
 
+  # 시각은 UTC로 저장하고 SQL NOW(6)도 UTC여야 한다(04 1절). DB 서버 시간대와 상관없이 연결마다 맞춘다.
+  # 격리 수준은 READ COMMITTED를 기준으로 한다(04 4절).
+  datasource:
+    hikari:
+      connection-init-sql: "SET time_zone = '+00:00'"
+      transaction-isolation: TRANSACTION_READ_COMMITTED
+
+  # 주기 작업은 한 스레드에서 차례로 돈다. 회수·봉인·발송이 서로 겹치지 않는다는 전제를 여기서 고정한다.
+  task:
+    scheduling:
+      pool:
+        size: 1
+
   security:
     oauth2:
       client:
@@ -18,7 +31,7 @@ spring:
           google:
             client-id: ${GOOGLE_CLIENT_ID}
             client-secret: ${GOOGLE_CLIENT_SECRET}
-            redirect-uri: "http://localhost:8080/login/oauth2/code/google"
+            redirect-uri: "{baseUrl}/login/oauth2/code/{registrationId}"
             client-authentication-method: client_secret_basic
             authorization-grant-type: authorization_code
             scope:
@@ -27,7 +40,7 @@ spring:
           kakao:
             client-id: ${KAKAO_CLIENT_ID}
             client-secret: ${KAKAO_CLIENT_SECRET}
-            redirect-uri: "http://localhost:8080/login/oauth2/code/kakao"
+            redirect-uri: "{baseUrl}/login/oauth2/code/{registrationId}"
             client-authentication-method: client_secret_post
             authorization-grant-type: authorization_code
             scope:
@@ -36,7 +49,7 @@ spring:
           naver:
             client-id: ${NAVER_CLIENT_ID}
             client-secret: ${NAVER_CLIENT_SECRET}
-            redirect-uri: "http://localhost:8080/login/oauth2/code/naver"
+            redirect-uri: "{baseUrl}/login/oauth2/code/{registrationId}"
             client-authentication-method: client_secret_post
             authorization-grant-type: authorization_code
             scope:
@@ -59,12 +72,23 @@ spring:
 
   # 회원 세션은 DB(SPRING_SESSION)에 둔다(C-10). 테이블은 Flyway V1이 만든다.
   session:
+    # 내장 서버가 없는 실행에서도 같은 만료가 되게 server.servlet.session.timeout과 같은 값을 둔다(Boot 4).
+    timeout: 14d
     jdbc:
       initialize-schema: never
 
 # 세션 쿠키는 Secure, HttpOnly, SameSite=Lax다(03 6.2). local 프로필만 http용으로 secure를 끈다.
 # 세션은 14일 동안 쓰지 않으면 만료된다(02 7.2).
 server:
+  # 앞단 뒤에서는 앞단이 붙인 X-Forwarded-For·X-Forwarded-Proto만 믿는다(07 5절 5번).
+  # 믿을 앞단의 연결 주소를 정규식으로 LOTTERY_TRUSTED_PROXIES에 넣는다. 비어 있으면 헤더를 믿지 않는다.
+  request:
+    header:
+      forwarded:
+        strategy: web-server
+  tomcat:
+    remoteip:
+      internal-proxies: ${LOTTERY_TRUSTED_PROXIES:}
   servlet:
     session:
       timeout: 14d
@@ -74,10 +98,7 @@ server:
         secure: true
         same-site: Lax
 
-# 새 API(/api/v1)는 Flyway 스키마를 쓴다.
 lottery:
-  api-v1:
-    enabled: true
-  # 동행복권 결과 API 주소. 회차 번호를 끝에 붙여 부른다(03 3절).
+  # 동행복권 결과 화면이 부르는 주소. 회차 번호를 끝에 붙여 부른다(03 3절, D-060).
   result-api:
-    url: https://www.dhlottery.co.kr/common.do?method=getLottoNumber&drwNo=
+    url: https://www.dhlottery.co.kr/lt645/selectPstLt645InfoNew.do?srchDir=center&srchLtEpsd=

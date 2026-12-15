@@ -82,6 +82,23 @@ class AdminGrantsMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("관리 명령의 부여도 사유는 1~500자만 받고, 거부하면 권한도 감사도 남기지 않는다")
+  void grantByCommandRequiresReason() {
+    UUID first = UUID.randomUUID();
+    long id = member(first);
+
+    for (String reason : java.util.Arrays.asList(null, " ", "x".repeat(501))) {
+      assertCode(
+          () -> grants.grantByCommand(first, AdminRole.ADMIN, reason), ErrorCode.VALIDATION_FAILED);
+    }
+    assertThat(access.roleOf(id)).isEmpty();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM admin_audit_event", Long.class)).isZero();
+
+    grants.grantByCommand(first, AdminRole.ADMIN, "x".repeat(500));
+    assertThat(access.roleOf(id)).contains(AdminRole.ADMIN);
+  }
+
+  @Test
   @DisplayName("ADMIN은 다른 회원에게 권한을 주고 회수하며, 회수 뒤 다시 주면 되살아난다")
   void grantAndRevoke() {
     long admin = admin();
@@ -102,6 +119,18 @@ class AdminGrantsMySqlTest extends MySqlContainerSupport {
         .isEqualTo(admin);
     assertThat(audits("ADMIN_GRANT", "SUCCEEDED")).isEqualTo(2);
     assertThat(audits("ADMIN_REVOKE", "SUCCEEDED")).isEqualTo(1);
+    assertThat(
+            jdbc.queryForList(
+                "SELECT CONCAT(action, '|', target_key, '|', COALESCE(JSON_UNQUOTE("
+                    + "JSON_EXTRACT(before_json, '$.role')), '-')) FROM admin_audit_event"
+                    + " WHERE action IN ('ADMIN_GRANT', 'ADMIN_REVOKE') AND target_key <> ?"
+                    + " ORDER BY id",
+                String.class,
+                "x"))
+        .endsWith(
+            "ADMIN_GRANT|" + target + "|-",
+            "ADMIN_REVOKE|" + target + "|OPERATOR",
+            "ADMIN_GRANT|" + target + "|-");
     List<String> alerts =
         jdbc.queryForList(
             "SELECT payload FROM job WHERE job_type = 'OPERATOR_ALERT'"
@@ -110,6 +139,14 @@ class AdminGrantsMySqlTest extends MySqlContainerSupport {
     assertThat(alerts)
         .filteredOn(p -> p.contains("\"ADMIN_GRANT\"") || p.contains("\"ADMIN_REVOKE\""))
         .hasSize(3);
+    assertThat(
+            jdbc.queryForList(
+                "SELECT CONCAT(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.action')), '|',"
+                    + " JSON_UNQUOTE(JSON_EXTRACT(payload, '$.role'))) FROM job"
+                    + " WHERE job_type = 'OPERATOR_ALERT' AND JSON_EXTRACT(payload, '$.action')"
+                    + " IN ('ADMIN_GRANT', 'ADMIN_REVOKE') ORDER BY id",
+                String.class))
+        .containsExactly("ADMIN_GRANT|OPERATOR", "ADMIN_REVOKE|OPERATOR", "ADMIN_GRANT|ADMIN");
     assertThat(alerts)
         .allSatisfy(
             p ->
@@ -155,6 +192,24 @@ class AdminGrantsMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("관리자 역할이 전혀 없는 회원의 부여 시도도 FORBIDDEN이고 그 회원 이름으로 거부 감사가 남는다(2026-11-09 Q17)")
+  void memberWithoutRoleIsAudited() {
+    long plain = member(UUID.randomUUID());
+
+    assertCode(
+        () -> grants.grant(plain, UUID.randomUUID(), AdminRole.ADMIN, "권한 올리기"),
+        ErrorCode.FORBIDDEN);
+
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM admin_audit_event WHERE actor_member_id = ?"
+                    + " AND action = 'ADMIN_GRANT' AND outcome = 'REJECTED'",
+                Long.class,
+                plain))
+        .isEqualTo(1);
+  }
+
+  @Test
   @DisplayName("ADMIN이 다른 관리자의 인증을 초기화하면 다시 등록할 수 있다")
   void resetOtherMfa() {
     long admin = admin();
@@ -173,6 +228,111 @@ class AdminGrantsMySqlTest extends MySqlContainerSupport {
         .isTrue();
     assertThat(mfa.enroll(other).recoveryCodes()).hasSize(10);
     assertThat(audits("ADMIN_MFA_RESET", "SUCCEEDED")).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("사고 대응 순서대로 권한을 먼저 회수한 뒤에도 2차 인증을 초기화할 수 있고, 회수한 권한을 다시 주면 이전 등록은 남지 않는다(07 7절)")
+  void revokeThenResetAndRegrant() {
+    UUID soleId = UUID.randomUUID();
+    long sole = member(soleId);
+    grants.grantByCommand(soleId, AdminRole.ADMIN, "첫 관리자 지정");
+    mfa.enroll(sole);
+
+    grants.revokeByCommand(soleId, "계정 도용 의심");
+    grants.resetMfaByCommand(soleId, "도용된 기기");
+
+    assertThat(mfaSecretIsNull(sole)).isTrue();
+    assertThat(audits("ADMIN_MFA_RESET_BY_COMMAND", "SUCCEEDED")).isEqualTo(1);
+
+    UUID otherId = UUID.randomUUID();
+    long other = member(otherId);
+    grants.grantByCommand(otherId, AdminRole.ADMIN, "다른 관리자");
+    mfa.enroll(other);
+    grants.grantByCommand(otherId, AdminRole.OPERATOR, "역할만 바꿈");
+    assertThat(mfaSecretIsNull(other)).isFalse();
+    grants.revokeByCommand(otherId, "담당 종료");
+    grants.grantByCommand(otherId, AdminRole.OPERATOR, "다시 지정");
+
+    assertThat(mfaSecretIsNull(other)).isTrue();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT mfa_recovery_hashes IS NULL FROM admin_grant WHERE member_id = ?",
+                Boolean.class,
+                other))
+        .isTrue();
+  }
+
+  private boolean mfaSecretIsNull(long memberId) {
+    return jdbc.queryForObject(
+        "SELECT mfa_secret IS NULL FROM admin_grant WHERE member_id = ?", Boolean.class, memberId);
+  }
+
+  @Test
+  @DisplayName("하나뿐인 ADMIN도 관리 명령으로 자기 2차 인증을 초기화하고 권한을 회수할 수 있다. 감사와 운영자 알림이 남는다(C-33)")
+  void soleAdminByCommand() {
+    UUID soleId = UUID.randomUUID();
+    long sole = member(soleId);
+    grants.grantByCommand(soleId, AdminRole.ADMIN, "첫 관리자 지정");
+    mfa.enroll(sole);
+    assertCode(() -> grants.resetMfa(sole, soleId, "기기 분실"), ErrorCode.FORBIDDEN);
+
+    grants.resetMfaByCommand(soleId, "하나뿐인 ADMIN의 기기 분실");
+
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT mfa_secret IS NULL FROM admin_grant WHERE member_id = ?",
+                Boolean.class,
+                sole))
+        .isTrue();
+    assertThat(access.roleOf(sole)).contains(AdminRole.ADMIN);
+    assertThat(mfa.enroll(sole).recoveryCodes()).hasSize(10);
+
+    grants.revokeByCommand(soleId, "계정 도용 의심");
+
+    assertThat(access.roleOf(sole)).isEmpty();
+    assertThat(audits("ADMIN_MFA_RESET_BY_COMMAND", "SUCCEEDED")).isEqualTo(1);
+    assertThat(audits("ADMIN_REVOKE_BY_COMMAND", "SUCCEEDED")).isEqualTo(1);
+    assertThat(
+            jdbc.queryForList(
+                "SELECT JSON_UNQUOTE(JSON_EXTRACT(payload, '$.action')) FROM job"
+                    + " WHERE job_type = 'OPERATOR_ALERT'"
+                    + " AND JSON_EXTRACT(payload, '$.kind') = 'ADMIN_CHANGE' ORDER BY id",
+                String.class))
+        .containsExactly(
+            "ADMIN_GRANT_BY_COMMAND", "ADMIN_MFA_RESET_BY_COMMAND", "ADMIN_REVOKE_BY_COMMAND");
+    assertThat(
+            jdbc.queryForList(
+                "SELECT JSON_UNQUOTE(JSON_EXTRACT(payload, '$.role')) FROM job"
+                    + " WHERE job_type = 'OPERATOR_ALERT'"
+                    + " AND JSON_EXTRACT(payload, '$.action') IN"
+                    + " ('ADMIN_MFA_RESET_BY_COMMAND', 'ADMIN_REVOKE_BY_COMMAND') ORDER BY id",
+                String.class))
+        .containsExactly("ADMIN", "ADMIN");
+  }
+
+  @Test
+  @DisplayName("관리 명령의 회수·초기화도 권한이 없는 회원이나 빈 사유는 받지 않고 아무것도 바꾸지 않는다")
+  void commandRejectsWithoutChange() {
+    UUID plainId = UUID.randomUUID();
+    member(plainId);
+    UUID adminId = UUID.randomUUID();
+    long admin = member(adminId);
+    grants.grantByCommand(adminId, AdminRole.ADMIN, "첫 관리자 지정");
+
+    assertCode(() -> grants.revokeByCommand(plainId, "권한 없음"), ErrorCode.NOT_FOUND);
+    assertCode(() -> grants.resetMfaByCommand(plainId, "권한 없음"), ErrorCode.NOT_FOUND);
+    assertCode(() -> grants.revokeByCommand(UUID.randomUUID(), "없는 회원"), ErrorCode.NOT_FOUND);
+    assertCode(() -> grants.revokeByCommand(adminId, " "), ErrorCode.VALIDATION_FAILED);
+    grants.revokeByCommand(adminId, "회수");
+    assertCode(() -> grants.revokeByCommand(adminId, "두 번째"), ErrorCode.NOT_FOUND);
+
+    assertThat(access.roleOf(admin)).isEmpty();
+    assertThat(audits("ADMIN_REVOKE_BY_COMMAND", "SUCCEEDED")).isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM admin_audit_event WHERE action LIKE '%BY_COMMAND'",
+                Long.class))
+        .isEqualTo(2);
   }
 
   private long admin() {

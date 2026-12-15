@@ -42,18 +42,22 @@ public class ResultMessageStore {
   }
 
   /**
-   * 대상인데 아직 메시지가 없는 회원에게 PENDING 메시지를 만든다. 회원·회차 유일 제약으로 두 번 생기지 않는다.
+   * 대상인데 아직 메시지가 없는 회원에게 PENDING 메시지를 만든다. 회원·회차 유일 제약으로 두 번 생기지 않는다. 알림 계획을 닫은 회차에는 만들지 않는다(05
+   * 8.7절). 회차 행을 공유 잠금으로 읽어 계획 완료와 줄을 세운다.
    *
    * @return 새로 만든 메시지 수
    */
   public int createMissing(int roundNo) {
-    Instant published =
-        jdbc.queryForObject(
-                "SELECT d.published_at FROM lotto_round r JOIN draw_result d ON d.id = r.published_result_id"
-                    + " WHERE r.round_no = ?",
-                LocalDateTime.class,
-                roundNo)
-            .toInstant(ZoneOffset.UTC);
+    List<LocalDateTime> open =
+        jdbc.queryForList(
+            "SELECT d.published_at FROM lotto_round r JOIN draw_result d ON d.id = r.published_result_id"
+                + " WHERE r.round_no = ? AND r.notification_plan_closed_at IS NULL FOR SHARE OF r",
+            LocalDateTime.class,
+            roundNo);
+    if (open.isEmpty()) {
+      return 0;
+    }
+    Instant published = open.get(0).toInstant(ZoneOffset.UTC);
     int created = 0;
     for (NotificationTarget target : targets.targets(roundNo)) {
       if (insertIfAbsent(target.memberId(), roundNo, published.plus(VALIDITY))) {
@@ -80,28 +84,56 @@ public class ResultMessageStore {
   }
 
   /**
+   * 회차의 현재 게시본이 {@code resultId}인지 회차 행을 공유 잠금해 확인한다. 보내기 직전에 불러, 슬롯이 시작한 뒤 정정이 승인됐으면 옛 판정으로 보내거나
+   * 아직 판정 전인 회원을 대상이 아니라고 멈추지 않게 한다.
+   */
+  public boolean publicationIs(int roundNo, long resultId) {
+    Long current =
+        jdbc.queryForObject(
+            "SELECT published_result_id FROM lotto_round WHERE round_no = ? FOR SHARE",
+            Long.class,
+            roundNo);
+    return current != null && current == resultId;
+  }
+
+  /**
    * 보내기 직전에 자격을 다시 확인한다(05 8.2절 4번). 회원이 활성 상태가 아니거나, 알림 수신이 꺼졌거나, 더는 대상 기록이 없으면 SUPPRESSED로 바꾼다.
+   * 탈퇴 접수와 같은 순서(주체·회원 → 메시지)로 잠가, 진행 중인 탈퇴가 있으면 그 커밋을 기다린 뒤 본다(05 11절 3번, 04 4절).
    *
    * @return 보내도 되면 {@code true}
    */
   public boolean recheck(long messageId) {
+    List<Long> owners =
+        jdbc.queryForList(
+            "SELECT member_id FROM delivery_message WHERE id = ?", Long.class, messageId);
+    if (owners.isEmpty()) {
+      return false;
+    }
+    long member = owners.get(0);
+    List<String> memberStates =
+        jdbc.queryForList(
+            "SELECT m.state FROM member m LEFT JOIN actor_subject s ON s.member_id = m.id"
+                + " WHERE m.id = ? FOR SHARE",
+            String.class,
+            member);
     List<Map<String, Object>> rows =
         jdbc.queryForList(
-            "SELECT member_id, round_no FROM delivery_message WHERE id = ?"
+            "SELECT round_no FROM delivery_message WHERE id = ?"
                 + " AND state IN ('PENDING','RETRY_WAIT') FOR UPDATE",
             messageId);
     if (rows.isEmpty()) {
       return false;
     }
-    long member = ((Number) rows.get(0).get("member_id")).longValue();
     int round = ((Number) rows.get(0).get("round_no")).intValue();
-    Boolean eligible =
-        jdbc.queryForObject(
-            "SELECT m.state = 'ACTIVE' AND COALESCE(c.notify_enabled, FALSE)"
-                + " FROM member m LEFT JOIN member_contact c ON c.member_id = m.id WHERE m.id = ?",
-            Boolean.class,
-            member);
-    if (Boolean.TRUE.equals(eligible) && targets.target(round, member) != null) {
+    boolean eligible =
+        !memberStates.isEmpty()
+            && "ACTIVE".equals(memberStates.get(0))
+            && jdbc.queryForList(
+                    "SELECT notify_enabled FROM member_contact WHERE member_id = ? FOR SHARE",
+                    Boolean.class,
+                    member)
+                .contains(Boolean.TRUE);
+    if (eligible && targets.target(round, member) != null) {
       return true;
     }
     jdbc.update(

@@ -50,29 +50,52 @@ public class ManualResendService {
    * 다시 보낸다.
    *
    * @param actor 실행한 관리자의 역할
-   * @throws BusinessException 결과가 게시되지 않았거나 기한이 지났으면 {@code DISPATCH_WINDOW_CLOSED}
+   * @throws BusinessException 결과가 게시되지 않았거나, 기한이 지났거나, 알림 계획을 이미 닫았으면(05 8.7절) {@code
+   *     DISPATCH_WINDOW_CLOSED}, 사고 대응으로 발송을 멈췄으면 {@code TEMPORARILY_UNAVAILABLE}
    */
   public SlotResult resend(int roundNo, AdminRole actor) {
-    Instant now = clock.instant();
-    List<LocalDateTime> published =
-        jdbc.queryForList(
-            "SELECT d.published_at FROM lotto_round r JOIN draw_result d ON d.id = r.published_result_id"
-                + " WHERE r.round_no = ?",
-            LocalDateTime.class,
-            roundNo);
-    if (published.isEmpty()
-        || !now.isBefore(instant(published.get(0)).plus(ResultMessageStore.VALIDITY))) {
-      throw new BusinessException(ErrorCode.DISPATCH_WINDOW_CLOSED, "다시 보내기 기한이 지났습니다.");
+    return resend(roundNo, actor, () -> {});
+  }
+
+  /**
+   * {@link #resend(int, AdminRole)}와 같고, 메시지마다 보내기 전에 {@code beforeEach}를 부른다(명령 처리 권한 연장). 재판정 중이면
+   * 아무것도 바꾸지 않고 {@code EVALUATION_PENDING}을 돌려준다. 되돌린 직후 정정이 게시되면 슬롯 절차가 판정 대기로 끝나 대기(PENDING)가 남지만
+   * 보내지는 않고, 다음 다시 보내기나 계획 완료가 처리한다.
+   */
+  public SlotResult resend(int roundNo, AdminRole actor, Runnable beforeEach) {
+    if (runner.deliveryPaused()) {
+      throw new BusinessException(ErrorCode.TEMPORARILY_UNAVAILABLE, "발송을 멈춘 동안에는 다시 보낼 수 없습니다.");
     }
-    tx.executeWithoutResult(
-        status ->
-            jdbc.update(
-                "UPDATE delivery_message SET state = 'PENDING', version = version + 1"
-                    + " WHERE round_no = ? AND purpose = 'RESULT' AND state IN ('HALTED','RETRY_WAIT')",
-                roundNo));
-    long acceptedBefore = accepted(roundNo);
-    SlotResult result = runner.run(roundNo, new ResultSlot(now, false, false));
-    long sent = accepted(roundNo) - acceptedBefore;
+    Instant now = clock.instant();
+    Boolean pending =
+        tx.execute(
+            status -> {
+              List<LocalDateTime> published =
+                  jdbc.queryForList(
+                      "SELECT d.published_at FROM lotto_round r"
+                          + " JOIN draw_result d ON d.id = r.published_result_id"
+                          + " WHERE r.round_no = ? AND r.notification_plan_closed_at IS NULL"
+                          + " FOR SHARE OF r",
+                      LocalDateTime.class,
+                      roundNo);
+              if (published.isEmpty()
+                  || !now.isBefore(instant(published.get(0)).plus(ResultMessageStore.VALIDITY))) {
+                throw new BusinessException(ErrorCode.DISPATCH_WINDOW_CLOSED, "다시 보내기 기한이 지났습니다.");
+              }
+              if (runner.evaluationPending(roundNo)) {
+                return true;
+              }
+              jdbc.update(
+                  "UPDATE delivery_message SET state = 'PENDING', version = version + 1"
+                      + " WHERE round_no = ? AND purpose = 'RESULT'"
+                      + " AND state IN ('HALTED','RETRY_WAIT')",
+                  roundNo);
+              return false;
+            });
+    SlotResult result =
+        Boolean.TRUE.equals(pending)
+            ? new SlotResult(false, "EVALUATION_PENDING", 0, 0, 0)
+            : runner.run(roundNo, new ResultSlot(now, false, false), beforeEach);
     jobs.enqueue(
         JobStore.OPERATOR_ALERT,
         "manual-resend:" + roundNo + ":" + now,
@@ -83,7 +106,7 @@ public class ManualResendService {
             + ",\"actor\":\""
             + actor
             + "\",\"sent\":"
-            + sent
+            + result.sent()
             + ",\"failed\":"
             + result.failed()
             + ",\"unknown\":"
@@ -91,13 +114,5 @@ public class ManualResendService {
             + "}",
         now);
     return result;
-  }
-
-  private long accepted(int roundNo) {
-    return jdbc.queryForObject(
-        "SELECT COUNT(*) FROM delivery_message WHERE round_no = ? AND purpose = 'RESULT'"
-            + " AND state IN ('ACCEPTED','DELIVERED')",
-        Long.class,
-        roundNo);
   }
 }

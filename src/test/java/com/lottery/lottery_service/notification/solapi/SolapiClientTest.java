@@ -1,16 +1,17 @@
 package com.lottery.lottery_service.notification.solapi;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lottery.lottery_service.notification.MessageLookup;
 import com.lottery.lottery_service.notification.ProviderStatus;
 import com.lottery.lottery_service.notification.SendOutcome;
+import com.lottery.lottery_service.support.SlowBodyServer;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -22,12 +23,19 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /** 가짜 SOLAPI 서버로 요청 형식과 응답 해석을 확인한다. 실제 발송 왕복은 출시 조건으로 따로 확인한다(08 3절). */
+@ExtendWith(OutputCaptureExtension.class)
 class SolapiClientTest {
 
   private final AtomicInteger status = new AtomicInteger(200);
   private final AtomicReference<String> responseBody = new AtomicReference<>("{}");
+  private final Map<String, String> pages = new java.util.concurrent.ConcurrentHashMap<>();
   private final List<String> requests = new ArrayList<>();
   private final List<String> paths = new ArrayList<>();
   private final List<String> auth = new ArrayList<>();
@@ -44,8 +52,15 @@ class SolapiClientTest {
           auth.add(exchange.getRequestHeaders().getFirst("Authorization"));
           requests.add(
               new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-          byte[] out = responseBody.get().getBytes(StandardCharsets.UTF_8);
-          exchange.sendResponseHeaders(status.get(), out.length == 0 ? -1 : out.length);
+          String query = exchange.getRequestURI().getRawQuery();
+          String startKey =
+              query != null && query.contains("startKey=")
+                  ? query.substring(query.indexOf("startKey=") + 9)
+                  : "";
+          String chosen = pages.getOrDefault(startKey, responseBody.get());
+          int code = "ERROR".equals(chosen) ? 500 : status.get();
+          byte[] out = ("ERROR".equals(chosen) ? "{}" : chosen).getBytes(StandardCharsets.UTF_8);
+          exchange.sendResponseHeaders(code, out.length == 0 ? -1 : out.length);
           if (out.length > 0) {
             exchange.getResponseBody().write(out);
           }
@@ -82,14 +97,14 @@ class SolapiClientTest {
     assertThat(paths).containsExactly("/messages/v4/send-many/fast");
     assertThat(auth.get(0)).startsWith("HMAC-SHA256 apiKey=KEY, date=2026-11-08T15:30:00Z, salt=");
     JsonNode message = new ObjectMapper().readTree(requests.get(0)).path("messages").path(0);
-    assertThat(message.path("type").asText()).isEqualTo("ATA");
-    assertThat(message.path("from").asText()).isEqualTo("01000000000");
-    assertThat(message.path("kakaoOptions").path("pfId").asText()).isEqualTo("KA01PF000");
-    assertThat(message.path("kakaoOptions").path("templateId").asText()).isEqualTo("KA01TP1");
+    assertThat(message.path("type").asString()).isEqualTo("ATA");
+    assertThat(message.path("from").asString()).isEqualTo("01000000000");
+    assertThat(message.path("kakaoOptions").path("pfId").asString()).isEqualTo("KA01PF000");
+    assertThat(message.path("kakaoOptions").path("templateId").asString()).isEqualTo("KA01TP1");
     assertThat(message.path("kakaoOptions").path("disableSms").asBoolean()).isTrue();
-    assertThat(message.path("kakaoOptions").path("variables").path("#{round}").asText())
+    assertThat(message.path("kakaoOptions").path("variables").path("#{round}").asString())
         .isEqualTo("1200");
-    assertThat(message.path("customFields").path("requestKey").asText()).isEqualTo("ab12");
+    assertThat(message.path("customFields").path("requestKey").asString()).isEqualTo("ab12");
     assertThat(requests.get(0)).doesNotContain("SECRET");
   }
 
@@ -106,10 +121,20 @@ class SolapiClientTest {
     status.set(401);
     responseBody.set("{\"errorCode\":\"InvalidApiKey\"}");
     assertThat(send()).isEqualTo(new SendOutcome.NotAccepted("HTTP_401"));
+    status.set(400);
+    assertThat(send()).isEqualTo(new SendOutcome.NotAccepted("HTTP_400"));
+    status.set(499);
+    assertThat(send()).isEqualTo(new SendOutcome.NotAccepted("HTTP_499"));
     status.set(503);
+    assertThat(send()).isInstanceOf(SendOutcome.Unknown.class);
+    status.set(500);
     assertThat(send()).isInstanceOf(SendOutcome.Unknown.class);
     status.set(200);
     responseBody.set("<html>login</html>");
+    assertThat(send()).isInstanceOf(SendOutcome.Unknown.class);
+    responseBody.set(
+        "{\"messageList\":[{\"messageId\":\"M4V1\",\"statusCode\":\"2000\"}],"
+            + "\"failedMessageList\":[],\"groupInfo\":{}}<html>");
     assertThat(send()).isInstanceOf(SendOutcome.Unknown.class);
     responseBody.set("{}");
     assertThat(send()).isInstanceOf(SendOutcome.Unknown.class);
@@ -127,6 +152,20 @@ class SolapiClientTest {
     assertThat(lookup.lookup(new MessageLookup.UnknownMessage(1, key, "M4V1", at)))
         .isEqualTo(new ProviderStatus.Delivered("M4V1"));
     assertThat(paths.get(paths.size() - 1)).isEqualTo("/messages/v4/list?messageId=M4V1");
+
+    responseBody.set(
+        "{\"messageList\":{\"M4V7\":{\"messageId\":\"M4V7\",\"statusCode\":\"4000\"}}}");
+    assertThat(lookup.lookup(new MessageLookup.UnknownMessage(1, key, "M4V1", at)))
+        .isEqualTo(new ProviderStatus.NotFound());
+    responseBody.set(
+        "{\"messageList\":{\"M4V7\":{\"messageId\":\"M4V7\",\"statusCode\":\"4000\"},"
+            + "\"M4V1\":{\"messageId\":\"M4V1\",\"statusCode\":\"3000\"}}}");
+    assertThat(lookup.lookup(new MessageLookup.UnknownMessage(1, key, "M4V1", at)))
+        .isEqualTo(new ProviderStatus.Accepted("M4V1"));
+    responseBody.set(
+        "{\"messageList\":{\"M4V1\":{\"messageId\":\"M4V1\",\"statusCode\":\"4000\"}}}<html>");
+    assertThat(lookup.lookup(new MessageLookup.UnknownMessage(1, key, "M4V1", at)))
+        .isEqualTo(new ProviderStatus.NotFound());
 
     responseBody.set(
         "{\"messageList\":{"
@@ -148,6 +187,103 @@ class SolapiClientTest {
     status.set(500);
     assertThat(lookup.lookup(new MessageLookup.UnknownMessage(1, key, "M4V1", at)))
         .isInstanceOf(ProviderStatus.NotFound.class);
+  }
+
+  @Test
+  @DisplayName("요청 키가 첫 쪽에 없으면 nextKey로 다음 쪽을 보고, 마지막 쪽까지 없으면 찾지 못함")
+  void lookupFollowsNextKey() {
+    SolapiMessageLookup lookup = new SolapiMessageLookup(client);
+    byte[] key = {(byte) 0xab, 0x12};
+    Instant at = Instant.parse("2026-11-08T12:31:00Z");
+    pages.put(
+        "",
+        "{\"nextKey\":\"K2\",\"messageList\":{\"M1\":{\"messageId\":\"M1\",\"statusCode\":\"4000\","
+            + "\"customFields\":{\"requestKey\":\"ffff\"}}}}");
+    pages.put(
+        "K2",
+        "{\"startKey\":\"K2\",\"nextKey\":null,\"messageList\":{\"M2\":{\"messageId\":\"M2\","
+            + "\"statusCode\":\"3000\",\"customFields\":{\"requestKey\":\"ab12\"}}}}");
+
+    assertThat(lookup.lookup(new MessageLookup.UnknownMessage(1, key, null, at)))
+        .isEqualTo(new ProviderStatus.Accepted("M2"));
+    assertThat(paths).hasSize(2);
+    assertThat(paths.get(1)).contains("&limit=500&startKey=K2");
+
+    pages.put("K2", "{\"startKey\":\"K2\",\"messageList\":{}}");
+    paths.clear();
+    assertThat(lookup.lookup(new MessageLookup.UnknownMessage(1, key, null, at)))
+        .isInstanceOf(ProviderStatus.NotFound.class);
+    assertThat(paths).hasSize(2);
+
+    pages.put("K2", "ERROR");
+    paths.clear();
+    assertThat(lookup.lookup(new MessageLookup.UnknownMessage(1, key, null, at)))
+        .isInstanceOf(ProviderStatus.NotFound.class);
+    assertThat(paths).hasSize(2);
+  }
+
+  @Test
+  @DisplayName("다음 쪽이 끝없이 이어지면 상한에서 멈추고 찾지 못함으로 답한다. 같은 nextKey가 되풀이되면 바로 멈춘다")
+  void lookupPageLimit(CapturedOutput output) {
+    SolapiMessageLookup lookup = new SolapiMessageLookup(client);
+    byte[] key = {(byte) 0xab, 0x12};
+    Instant at = Instant.parse("2026-11-08T12:31:00Z");
+    for (int i = 0; i <= SolapiClient.MAX_LOOKUP_PAGES; i++) {
+      pages.put(i == 0 ? "" : "K" + i, "{\"nextKey\":\"K" + (i + 1) + "\",\"messageList\":{}}");
+    }
+
+    assertThat(lookup.lookup(new MessageLookup.UnknownMessage(1, key, null, at)))
+        .isInstanceOf(ProviderStatus.NotFound.class);
+    assertThat(paths).hasSize(SolapiClient.MAX_LOOKUP_PAGES);
+    assertThat(output.getAll()).contains("solapi lookup page limit");
+
+    pages.clear();
+    paths.clear();
+    pages.put("", "{\"nextKey\":\"K1\",\"messageList\":{}}");
+    pages.put("K1", "{\"nextKey\":\"K1\",\"messageList\":{}}");
+    assertThat(lookup.lookup(new MessageLookup.UnknownMessage(1, key, null, at)))
+        .isInstanceOf(ProviderStatus.NotFound.class);
+    assertThat(paths).hasSize(2);
+  }
+
+  @Test
+  @DisplayName("JSON이 아닌 응답은 찾지 못함으로 보고, 로그에 응답 본문 조각(전화번호 등)을 남기지 않는다")
+  void malformedLookupResponseIsNotLogged(CapturedOutput output) {
+    SolapiMessageLookup lookup = new SolapiMessageLookup(client);
+    responseBody.set("{\"messageList\":{\"to\":tel01058219734}}");
+
+    assertThat(
+            lookup.lookup(
+                new MessageLookup.UnknownMessage(
+                    1, new byte[] {1}, "M4V1", Instant.parse("2026-11-08T12:31:00Z"))))
+        .isInstanceOf(ProviderStatus.NotFound.class);
+    assertThat(output.getAll()).contains("solapi lookup failed").doesNotContain("1058219734");
+  }
+
+  @Test
+  @DisplayName("헤더 뒤 본문을 아주 천천히 보내도 전체 시간 상한 뒤 알 수 없음으로 끝난다(03 6.4)")
+  void slowBodyHitsTotalDeadline() throws Exception {
+    HttpServer slow = SlowBodyServer.start(1_000);
+    try {
+      SolapiClient dripping =
+          new SolapiClient(
+              new SolapiProperties(
+                  "http://127.0.0.1:" + slow.getAddress().getPort(),
+                  "KEY",
+                  "SECRET",
+                  "01000000000",
+                  "KA01PF000"),
+              Clock.fixed(Instant.parse("2026-11-08T15:30:00Z"), ZoneOffset.UTC));
+
+      SendOutcome outcome =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(10),
+              () -> dripping.sendAlimtalk("01012345678", "T", Map.of(), "k"));
+
+      assertThat(outcome).isInstanceOf(SendOutcome.Unknown.class);
+    } finally {
+      slow.stop(0);
+    }
   }
 
   private SendOutcome send() {

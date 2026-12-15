@@ -80,7 +80,7 @@ class AdminMfaStoreMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("앞뒤 한 단위까지 받고, 이미 받은 단위 이하의 코드는 다시 받지 않는다")
+  @DisplayName("T63: 앞뒤 한 단위까지 받고, 이미 받은 단위 이하의 코드는 다시 받지 않는다")
   void windowAndReplay() {
     byte[] secret = enrolled();
     clock.set(T0.plusSeconds(300));
@@ -93,9 +93,10 @@ class AdminMfaStoreMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("5번 틀리면 15분 잠그고 운영자 알림 job을 남긴다. 잠긴 동안은 맞는 코드도 받지 않는다")
+  @DisplayName("T63: 5번 틀리면 15분 잠그고 운영자 알림 job을 남긴다. 잠긴 동안은 맞는 코드도 받지 않는다")
   void lockAfterFiveFailures() {
     byte[] secret = enrolled();
+    jdbc.update("UPDATE admin_grant SET role = 'OPERATOR' WHERE member_id = ?", admin);
     clock.set(T0.plusSeconds(120));
     for (int i = 0; i < 4; i++) {
       assertThat(store.verify(admin, "000000".equals(code(secret, 0)) ? "111111" : "000000"))
@@ -113,14 +114,20 @@ class AdminMfaStoreMySqlTest extends MySqlContainerSupport {
             jdbc.queryForObject(
                 "SELECT JSON_KEYS(payload) FROM job WHERE job_type = 'OPERATOR_ALERT'",
                 String.class))
-        .isEqualTo("[\"kind\", \"lockMinutes\"]");
+        .isEqualTo("[\"kind\", \"role\", \"lockMinutes\"]");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT JSON_UNQUOTE(JSON_EXTRACT(payload, '$.role')) FROM job"
+                    + " WHERE job_type = 'OPERATOR_ALERT'",
+                String.class))
+        .isEqualTo("OPERATOR");
 
     clock.set(T0.plusSeconds(120).plus(AdminMfaStore.LOCK));
     assertThat(store.verify(admin, code(secret, 0))).isEqualTo(AdminMfaStore.Outcome.OK);
   }
 
   @Test
-  @DisplayName("복구 코드는 한 번만 쓸 수 있고, 초기화하면 다시 등록할 수 있다")
+  @DisplayName("T63: 복구 코드는 한 번만 쓸 수 있고, 초기화하면 다시 등록할 수 있다")
   void recoveryCodesAndReset() {
     AdminMfaStore.Enrollment enrollment = store.enroll(admin);
     store.confirm(admin, code(decode(enrollment.secret()), 0));
@@ -135,6 +142,53 @@ class AdminMfaStoreMySqlTest extends MySqlContainerSupport {
     store.reset(admin);
     assertThat(store.verify(admin, "123456")).isEqualTo(AdminMfaStore.Outcome.NOT_ENROLLED);
     assertThat(store.enroll(admin).recoveryCodes()).hasSize(10);
+  }
+
+  @Test
+  @DisplayName("등록마다 비밀값과 복구 코드를 새로 뽑는다(관리자끼리 겹치지 않고 0으로 채운 값이 아니다)")
+  void enrollmentsAreRandom() {
+    long other = member();
+    jdbc.update(
+        "INSERT INTO admin_grant (member_id, role, granted_at) VALUES (?, 'OPERATOR', NOW(6))",
+        other);
+
+    AdminMfaStore.Enrollment first = store.enroll(admin);
+    AdminMfaStore.Enrollment second = store.enroll(other);
+
+    assertThat(first.secret()).isNotEqualTo(second.secret());
+    assertThat(decode(first.secret())).isNotEqualTo(new byte[decode(first.secret()).length]);
+    assertThat(first.recoveryCodes()).doesNotContainAnyElementsOf(second.recoveryCodes());
+  }
+
+  @Test
+  @DisplayName("복구 코드도 등록을 마치기 전에는 NOT_ENROLLED이고, 잠긴 동안은 맞는 코드도 쓰지 않는다")
+  void recoveryBeforeConfirmAndWhileLocked() {
+    AdminMfaStore.Enrollment enrollment = store.enroll(admin);
+    String recovery = enrollment.recoveryCodes().get(0);
+    assertThat(store.verifyRecovery(admin, recovery)).isEqualTo(AdminMfaStore.Outcome.NOT_ENROLLED);
+
+    byte[] secret = decode(enrollment.secret());
+    assertThat(store.confirm(admin, code(secret, 0))).isEqualTo(AdminMfaStore.Outcome.OK);
+    clock.set(T0.plusSeconds(120));
+    assertThat(store.lockedUntil(admin)).isEmpty();
+    for (int i = 0; i < 5; i++) {
+      store.verifyRecovery(admin, "AAAAAAAAAAAAAAAA");
+    }
+
+    assertThat(store.lockedUntil(admin)).contains(T0.plusSeconds(120).plus(AdminMfaStore.LOCK));
+    assertThat(store.verifyRecovery(admin, recovery)).isEqualTo(AdminMfaStore.Outcome.LOCKED);
+    clock.set(T0.plusSeconds(120).plus(AdminMfaStore.LOCK));
+    assertThat(store.lockedUntil(admin)).isEmpty();
+    assertThat(store.verifyRecovery(admin, recovery)).isEqualTo(AdminMfaStore.Outcome.OK);
+  }
+
+  @Test
+  @DisplayName("초기화는 관리자 권한 행이 있으면 1, 없으면 0을 돌려준다")
+  void resetCount() {
+    store.enroll(admin);
+
+    assertThat(store.reset(admin)).isEqualTo(1);
+    assertThat(store.reset(member())).isZero();
   }
 
   @Test

@@ -3,7 +3,6 @@ package com.lottery.lottery_service.common.alert;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lottery.lottery_service.common.job.JobProperties;
 import com.lottery.lottery_service.common.job.JobRunner;
 import com.lottery.lottery_service.common.job.JobState;
@@ -21,6 +20,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import tools.jackson.databind.ObjectMapper;
 
 /** 운영자 알림 job을 MySQL에서 확인한다. */
 class OperatorAlertJobMySqlTest extends MySqlContainerSupport {
@@ -79,21 +79,79 @@ class OperatorAlertJobMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("슬롯 실패 알림은 회차, 원인, 건수를 담고 마지막 슬롯이면 다시 보내기를 안내한다")
+  @DisplayName("운영자 알림 job은 외부 호출(Discord)이라 실행기 트랜잭션 밖에서 돈다(03 3절)")
+  void runsOutsideTransaction() {
+    assertThat(new OperatorAlertJobHandler(sent::add, jdbc).transactional()).isFalse();
+  }
+
+  @Test
+  @DisplayName("접수 확인 종결 알림은 회차와 건수를 담고, 인증 메시지는 회차 대신 인증으로 쓴다(07 2.1절)")
+  void reconcileTimeoutFormat() throws Exception {
+    OperatorAlertJobHandler handler = new OperatorAlertJobHandler(sent::add, jdbc);
+
+    assertThat(
+            handler.format(
+                new ObjectMapper()
+                    .readTree("{\"kind\":\"MESSAGE_UNRESOLVED\",\"roundNo\":1200,\"count\":7}")))
+        .isEqualTo("[접수 확인 종결] 1200회 메시지 7건을 대조 기간 안에 확정하지 못해 실패로 끝냈습니다.");
+    assertThat(
+            handler.format(
+                new ObjectMapper()
+                    .readTree("{\"kind\":\"MESSAGE_UNRESOLVED\",\"roundNo\":null,\"count\":1}")))
+        .startsWith("[접수 확인 종결] 인증 메시지 1건");
+  }
+
+  @Test
+  @DisplayName("슬롯 실패 알림은 회차, 슬롯 시각(서울), 원인, 대상 수, 건수를 담고 마지막 슬롯이면 다시 보내기를 안내한다")
   void slotFailedFormat() throws Exception {
     String text =
         new OperatorAlertJobHandler(sent::add, jdbc)
             .format(
                 new ObjectMapper()
                     .readTree(
-                        "{\"kind\":\"SLOT_FAILED\",\"roundNo\":1200,\"cause\":\"PARTIAL_FAILURE\","
-                            + "\"failed\":3,\"unknown\":1,\"last\":true}"));
+                        "{\"kind\":\"SLOT_FAILED\",\"roundNo\":1200,"
+                            + "\"slotAt\":\"2026-11-14T13:00:00Z\",\"targets\":12,"
+                            + "\"cause\":\"PARTIAL_FAILURE\",\"failed\":3,\"unknown\":1,\"last\":true}"));
 
     assertThat(text)
+        .startsWith("[결과 알림 슬롯 실패] 1200회 11월 14일 22:00 슬롯, 원인 PARTIAL_FAILURE, 대상 12명, 미발송 3건")
         .contains("1200회")
         .contains("PARTIAL_FAILURE")
         .contains("3건")
         .contains("다시 보내기");
+    assertThat(
+            new OperatorAlertJobHandler(sent::add, jdbc)
+                .format(
+                    new ObjectMapper()
+                        .readTree(
+                            "{\"kind\":\"SLOT_FAILED\",\"roundNo\":1200,\"targets\":5,"
+                                + "\"cause\":\"BUDGET_EXHAUSTED\",\"failed\":4,\"unknown\":0,"
+                                + "\"budgetBlocked\":3,\"providerFailed\":1}")))
+        .contains("원인 BUDGET_EXHAUSTED, 대상 5명, 미발송 4건(예산 차단 3건, 제공자 미접수·거절 1건)");
+    assertThat(
+            new OperatorAlertJobHandler(sent::add, jdbc)
+                .format(
+                    new ObjectMapper()
+                        .readTree(
+                            "{\"kind\":\"SLOT_FAILED\",\"roundNo\":1200,\"targets\":null,"
+                                + "\"cause\":\"RESULT_NOT_PUBLISHED\",\"failed\":0,\"unknown\":0}")))
+        .contains("원인 RESULT_NOT_PUBLISHED, 대상 수는 판정 뒤 정해짐, 미발송 0건");
+    assertThat(
+            new OperatorAlertJobHandler(sent::add, jdbc)
+                .format(
+                    new ObjectMapper()
+                        .readTree(
+                            "{\"kind\":\"AUTOMATIC_SEND_ENDED\",\"roundNo\":1200,\"halted\":7}")))
+        .startsWith("[자동 발송 종료] 1200회 결과 알림 7건")
+        .contains("다시 보내기");
+    assertThat(
+            new OperatorAlertJobHandler(sent::add, jdbc)
+                .format(
+                    new ObjectMapper()
+                        .readTree(
+                            "{\"kind\":\"AUTOMATIC_SEND_ENDED\",\"roundNo\":1200,\"halted\":7,"
+                                + "\"unknown\":3}")))
+        .contains("접수 확인 중 3건");
   }
 
   @Test
@@ -132,6 +190,12 @@ class OperatorAlertJobMySqlTest extends MySqlContainerSupport {
     assertThat(
             handler.format(
                 mapper.readTree(
+                    "{\"kind\":\"ADMIN_MFA_LOCKED\",\"lockMinutes\":15,\"role\":\"ADMIN\"}")))
+        .startsWith("[관리자 인증 잠금] 역할 ADMIN 관리자가")
+        .contains("15분");
+    assertThat(
+            handler.format(
+                mapper.readTree(
                     "{\"kind\":\"RESULT_CORRECTED\",\"roundNo\":1200,\"changed\":1,"
                         + "\"newlyTargeted\":2}")))
         .contains("1200회")
@@ -161,11 +225,92 @@ class OperatorAlertJobMySqlTest extends MySqlContainerSupport {
         .doesNotContain("[운영자 알림]");
     assertThat(
             handler.format(
+                mapper.readTree("{\"kind\":\"RESULT_QUARANTINE_REJECTED\",\"roundNo\":1200}")))
+        .contains("[격리 기각] 1200회")
+        .doesNotContain("[운영자 알림]");
+    assertThat(
+            handler.format(
                 mapper.readTree(
                     "{\"kind\":\"MESSAGE_UNKNOWN_LONG\",\"count\":3,"
                         + "\"oldest\":\"2026-11-14T12:30:00Z\"}")))
         .contains("3건")
         .contains("2026-11-14T12:30:00Z");
+  }
+
+  @Test
+  @DisplayName("만료·격리·관리자 변경 알림 문구와 모르는 종류의 기본 문구")
+  void expiryQuarantineAndAdminFormat() throws Exception {
+    OperatorAlertJobHandler handler = new OperatorAlertJobHandler(sent::add, jdbc);
+    ObjectMapper mapper = new ObjectMapper();
+
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"EXPIRY\",\"name\":\"solapi-sender\","
+                        + "\"expiresOn\":\"2026-12-01\",\"daysLeft\":7}")))
+        .isEqualTo("[인증서·연동 만료] solapi-sender 만료일 2026-12-01(남은 7일).");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"EXPIRY\",\"name\":\"tls\","
+                        + "\"expiresOn\":\"2026-11-01\",\"daysLeft\":-3}")))
+        .isEqualTo("[인증서·연동 만료] tls 만료일 2026-11-01(이미 만료됨).");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"EXPIRY\",\"name\":\"tls\","
+                        + "\"expiresOn\":\"2026-11-01\",\"daysLeft\":0}")))
+        .isEqualTo("[인증서·연동 만료] tls 만료일 2026-11-01(남은 0일).");
+    assertThat(
+            handler.format(mapper.readTree("{\"kind\":\"RESULT_QUARANTINED\",\"roundNo\":1200}")))
+        .isEqualTo("[결과 격리] 1200회 결과가 게시본과 달라 격리했습니다. 승인이 필요합니다.");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"RESULT_QUARANTINED\",\"roundNo\":1200,\"changed\":[\"NUMBERS\",\"BONUS\"]}")))
+        .isEqualTo("[결과 격리] 1200회 결과가 게시본과 달라 격리했습니다. 바뀐 항목: 당첨 번호, 보너스 번호. 승인이 필요합니다.");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"ADMIN_CHANGE\",\"action\":\"ADMIN_GRANT\",\"role\":\"OPERATOR\"}")))
+        .startsWith("[관리자 권한 변경] 권한 부여·역할 변경(역할 OPERATOR).");
+    assertThat(
+            handler.format(
+                mapper.readTree("{\"kind\":\"ADMIN_CHANGE\",\"action\":\"ADMIN_MFA_RESET\"}")))
+        .startsWith("[관리자 권한 변경] 2차 인증 초기화.");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"ADMIN_CHANGE\",\"action\":\"ADMIN_REVOKE_BY_COMMAND\"}")))
+        .startsWith("[관리자 권한 변경] 서버 명령으로 권한 회수.");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"ADMIN_CHANGE\",\"action\":\"ADMIN_MFA_RESET_BY_COMMAND\"}")))
+        .startsWith("[관리자 권한 변경] 서버 명령으로 2차 인증 초기화.");
+    assertThat(handler.format(mapper.readTree("{\"kind\":\"ADMIN_CHANGE\",\"action\":\"OTHER\"}")))
+        .contains("알 수 없는 변경");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"SECURITY_SIGNAL\",\"signal\":\"TOO_MANY_REQUESTS\",\"count\":1200,"
+                        + "\"topPath\":\"/api/v1/lotto/check\"}")))
+        .isEqualTo("[보안 신호] 10분 동안 요청 제한(429) 1200건. 많이 걸린 경로 `/api/v1/lotto/check`.");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"SECURITY_SIGNAL\",\"signal\":\"ADMIN_API_DENIED\",\"count\":1500,"
+                        + "\"topPath\":\"/api/v1/admin/stats\"}")))
+        .isEqualTo("[보안 신호] 10분 동안 관리자 API 거부 1500건. 많이 걸린 경로 `/api/v1/admin/stats`.");
+    assertThat(
+            handler.format(
+                mapper.readTree(
+                    "{\"kind\":\"SECURITY_SIGNAL\",\"signal\":\"NEW\",\"count\":1,"
+                        + "\"topPath\":\"/\"}")))
+        .contains("알 수 없는 신호");
+    assertThat(handler.format(mapper.readTree("{\"kind\":\"NEW_KIND\"}")))
+        .isEqualTo("[운영자 알림] NEW_KIND");
+    assertThat(handler.format(mapper.readTree("{}"))).isEqualTo("[운영자 알림] UNKNOWN");
   }
 
   @Test

@@ -13,6 +13,7 @@ import com.lottery.lottery_service.common.number.LottoNumber;
 import com.lottery.lottery_service.common.number.LottoNumbers;
 import com.lottery.lottery_service.result.domain.WinningNumbers;
 import com.lottery.lottery_service.result.source.OfficialDraw;
+import com.lottery.lottery_service.result.source.RankPrize;
 import com.lottery.lottery_service.round.RoundStore;
 import com.lottery.lottery_service.round.domain.RoundSchedule;
 import com.lottery.lottery_service.support.MySqlContainerSupport;
@@ -22,6 +23,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -100,7 +102,43 @@ class ResultPublisherMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("의미가 같은 결과를 다시 받으면 게시본을 새로 만들지 않고, 다른 결과는 격리하고 운영자 알림 1건(T14)")
+  @DisplayName("1~3등 금액을 API 값으로 채우고, 처음에 없던 2·3등 금액은 같은 결과를 다시 받을 때 채운다(D-060)")
+  void upperPrizesFromApi() {
+    publisher.receive(
+        new OfficialDraw(
+            ROUND,
+            WIN,
+            List.of(
+                new RankPrize(1, 2_000_000L, 2L),
+                new RankPrize(2, null, 5L),
+                new RankPrize(3, null, null)),
+            new byte[32]));
+    assertThat(prizes()).containsExactly("1:2000000", "2:null", "3:null", "4:50000", "5:5000");
+
+    assertThat(
+            publisher.receive(
+                new OfficialDraw(
+                    ROUND,
+                    WIN,
+                    List.of(
+                        new RankPrize(1, 9_999_999L, 9L),
+                        new RankPrize(2, 50_000_000L, 5L),
+                        new RankPrize(3, 1_300_000L, 300L)),
+                    new byte[32])))
+        .isEqualTo(ReceiveOutcome.SAME_AS_PUBLISHED);
+    assertThat(prizes())
+        .containsExactly("1:2000000", "2:50000000", "3:1300000", "4:50000", "5:5000");
+    assertThat(
+            jdbc.queryForList(
+                "SELECT p.winner_count FROM draw_prize p JOIN lotto_round r"
+                    + " ON r.published_result_id = p.result_id WHERE p.rank_no <= 3"
+                    + " ORDER BY p.rank_no",
+                Long.class))
+        .containsExactly(2L, 5L, 300L);
+  }
+
+  @Test
+  @DisplayName("의미가 같은 결과를 다시 받으면 게시본을 새로 만들지 않고, 다른 결과는 격리하고 바뀐 항목을 담은 운영자 알림 1건(T14)")
   void sameAndDifferent() {
     publisher.receive(draw(WIN, null));
 
@@ -113,14 +151,29 @@ class ResultPublisherMySqlTest extends MySqlContainerSupport {
     assertThat(count("draw_result WHERE state = 'QUARANTINED'")).isEqualTo(1);
     assertThat(count("job WHERE job_type = 'OPERATOR_ALERT'")).isEqualTo(1);
     assertThat(round().get("publication_version")).isEqualTo(1L);
+
+    assertThat(
+            publisher.receive(
+                draw(
+                    new WinningNumbers(LottoNumbers.of(3, 11, 19, 27, 36, 44), LottoNumber.of(8)),
+                    null)))
+        .isEqualTo(ReceiveOutcome.QUARANTINED);
+    assertThat(
+            jdbc.queryForList(
+                "SELECT CAST(JSON_EXTRACT(payload, '$.changed') AS CHAR) FROM job"
+                    + " WHERE job_type = 'OPERATOR_ALERT' ORDER BY id",
+                String.class))
+        .containsExactly("[\"NUMBERS\"]", "[\"BONUS\"]");
   }
 
   @Test
-  @DisplayName("격리된 결과와 같은 내용이 계속 와도 격리 행 1개, 운영자 알림 1건(T49)")
+  @DisplayName("격리된 결과와 같은 내용이 계속 와도 ALREADY_QUARANTINED이고 격리 행 1개, 운영자 알림 1건(T49)")
   void repeatedQuarantine() {
     publisher.receive(draw(WIN, null));
-    for (int i = 0; i < 5; i++) {
-      publisher.receive(draw(OTHER, null));
+    assertThat(publisher.receive(draw(OTHER, null))).isEqualTo(ReceiveOutcome.QUARANTINED);
+    for (int i = 0; i < 4; i++) {
+      assertThat(publisher.receive(draw(OTHER, null)))
+          .isEqualTo(ReceiveOutcome.ALREADY_QUARANTINED);
     }
 
     assertThat(count("draw_result WHERE state = 'QUARANTINED'")).isEqualTo(1);
@@ -128,10 +181,10 @@ class ResultPublisherMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("승인하면 격리 결과가 새 게시본이 되고, 이전 게시본은 SUPERSEDED, 이전 판정 job은 취소 요청, 새 판정 job 등록")
+  @DisplayName("승인하면 격리 결과가 받은 금액과 함께 새 게시본이 되고, 이전 게시본은 SUPERSEDED, 이전 판정 job은 취소 요청, 새 판정 job 등록")
   void approve() {
     publisher.receive(draw(WIN, null));
-    publisher.receive(draw(OTHER, null));
+    publisher.receive(draw(OTHER, 3_000_000L));
     long quarantined =
         jdbc.queryForObject("SELECT id FROM draw_result WHERE state = 'QUARANTINED'", Long.class);
 
@@ -140,10 +193,74 @@ class ResultPublisherMySqlTest extends MySqlContainerSupport {
 
     assertThat(round().get("published_result_id")).isEqualTo(quarantined);
     assertThat(round().get("publication_version")).isEqualTo(2L);
+    assertThat(prizes()).startsWith("1:3000000");
     assertThat(count("draw_result WHERE state = 'SUPERSEDED'")).isEqualTo(1);
     assertThat(count("job WHERE job_type = 'EVALUATE_RESULT' AND cancel_requested = TRUE"))
         .isEqualTo(1);
     assertThat(count("job WHERE job_type = 'EVALUATE_RESULT'")).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("격리된 결과가 남아 있는 동안 회차 정리를 보류하고, 격리가 모두 승인되면 보류를 푼다(04 5절)")
+  void quarantineHoldsCleanup() {
+    publisher.receive(draw(WIN, null));
+    assertThat(cleanupHeld()).isFalse();
+
+    publisher.receive(draw(OTHER, null));
+    assertThat(cleanupHeld()).isTrue();
+    publisher.receive(
+        draw(new WinningNumbers(LottoNumbers.of(3, 11, 19, 27, 36, 44), LottoNumber.of(8)), null));
+    List<Long> quarantined =
+        jdbc.queryForList(
+            "SELECT id FROM draw_result WHERE state = 'QUARANTINED' ORDER BY id", Long.class);
+
+    publisher.approve(quarantined.get(0), 1);
+    assertThat(cleanupHeld()).isTrue();
+    publisher.approve(quarantined.get(1), 2);
+    assertThat(cleanupHeld()).isFalse();
+  }
+
+  @Test
+  @DisplayName("격리 기각은 그 격리 결과와 금액 행을 지우고, 남은 격리가 없을 때만 정리 보류를 풀며, 게시본과 게시 버전은 그대로다(07 7절)")
+  void rejectQuarantined() {
+    publisher.receive(draw(WIN, 1_000L));
+    publisher.receive(draw(OTHER, null));
+    publisher.receive(
+        draw(new WinningNumbers(LottoNumbers.of(3, 11, 19, 27, 36, 44), LottoNumber.of(8)), null));
+    List<UUID> quarantined =
+        jdbc
+            .queryForList(
+                "SELECT BIN_TO_UUID(public_id) FROM draw_result WHERE state = 'QUARANTINED'"
+                    + " ORDER BY id",
+                String.class)
+            .stream()
+            .map(UUID::fromString)
+            .toList();
+    Map<String, Object> before = round();
+    jdbc.update("DELETE FROM job");
+
+    assertThat(publisher.rejectQuarantined(quarantined.get(0))).isEqualTo(ROUND);
+    assertThat(count("draw_result WHERE state = 'QUARANTINED'")).isEqualTo(1);
+    assertThat(cleanupHeld()).isTrue();
+    assertThat(publisher.rejectQuarantined(quarantined.get(1))).isEqualTo(ROUND);
+
+    assertThat(cleanupHeld()).isFalse();
+    assertThat(round()).isEqualTo(before);
+    assertThat(count("draw_result")).isEqualTo(1);
+    assertThat(count("draw_prize")).isEqualTo(5);
+    assertThat(prizes()).startsWith("1:1000");
+    assertThat(
+            jdbc.queryForList(
+                "SELECT CAST(payload AS CHAR) FROM job WHERE job_type = 'OPERATOR_ALERT'",
+                String.class))
+        .hasSize(2)
+        .allMatch(p -> p.contains("RESULT_QUARANTINE_REJECTED") && p.contains("" + ROUND));
+    assertCode(() -> publisher.rejectQuarantined(quarantined.get(0)), ErrorCode.NOT_FOUND);
+    UUID published =
+        UUID.fromString(
+            jdbc.queryForObject("SELECT BIN_TO_UUID(public_id) FROM draw_result", String.class));
+    assertCode(() -> publisher.rejectQuarantined(published), ErrorCode.NOT_FOUND);
+    assertThat(count("draw_result")).isEqualTo(1);
   }
 
   @Test
@@ -158,6 +275,12 @@ class ResultPublisherMySqlTest extends MySqlContainerSupport {
                 String.class))
         .containsExactly("{\"kind\": \"RESULT_MANUAL_REGISTERED\", \"roundNo\": " + ROUND + "}");
     assertThat(prizes()).startsWith("1:null");
+    assertThat(
+            jdbc.queryForList(
+                "SELECT CAST(dedupe_key AS CHAR) FROM job WHERE job_type = 'EVALUATE_RESULT'"
+                    + " AND state = 'READY'",
+                String.class))
+        .containsExactly("result:" + id);
     assertThat(publisher.receive(draw(WIN, 3_000_000L)))
         .isEqualTo(ReceiveOutcome.SAME_AS_PUBLISHED);
     assertThat(
@@ -193,6 +316,12 @@ class ResultPublisherMySqlTest extends MySqlContainerSupport {
     return jdbc.queryForMap(
         "SELECT published_result_id, publication_version FROM lotto_round WHERE round_no = ?",
         ROUND);
+  }
+
+  private boolean cleanupHeld() {
+    return Boolean.TRUE.equals(
+        jdbc.queryForObject(
+            "SELECT cleanup_held FROM lotto_round WHERE round_no = ?", Boolean.class, ROUND));
   }
 
   private List<String> prizes() {

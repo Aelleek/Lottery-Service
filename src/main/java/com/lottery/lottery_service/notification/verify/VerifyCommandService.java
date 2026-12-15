@@ -4,6 +4,7 @@ import com.lottery.lottery_service.common.command.CommandOperationStore;
 import com.lottery.lottery_service.common.command.CommandStart;
 import com.lottery.lottery_service.common.command.CommandToken;
 import com.lottery.lottery_service.common.command.CommandTokenCodec;
+import com.lottery.lottery_service.common.db.RetryingTransactionTemplate;
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
 import com.lottery.lottery_service.recommendation.CommandInProgressException;
@@ -45,7 +46,7 @@ public class VerifyCommandService {
     this.operations = operations;
     this.verifications = verifications;
     this.jdbc = jdbc;
-    this.tx = new TransactionTemplate(transactionManager);
+    this.tx = new RetryingTransactionTemplate(transactionManager);
   }
 
   /**
@@ -53,7 +54,8 @@ public class VerifyCommandService {
    *
    * @return 명령 ID와 인증된 연락처의 지금 버전({@code verifiedContactVersion})
    * @throws BusinessException 틀리면 {@code VALIDATION_FAILED}, 잠기면 {@code ATTEMPTS_EXCEEDED}, 만료면
-   *     {@code CHALLENGE_EXPIRED}, 연락처가 바뀌었으면 {@code CONTACT_CHANGED}
+   *     {@code CHALLENGE_EXPIRED}, 연락처가 바뀌었으면 {@code CONTACT_CHANGED}, 이 회원의 요청이 없으면 {@code
+   *     NOT_FOUND}
    */
   public Verified verify(
       long memberId,
@@ -109,6 +111,12 @@ public class VerifyCommandService {
   public record Verified(UUID operationId, long contactVersion) {}
 
   private long lockedContactVersion(long memberId) {
+    List<String> states =
+        jdbc.queryForList(
+            "SELECT state FROM member WHERE id = ? FOR SHARE", String.class, memberId);
+    if (states.isEmpty() || !"ACTIVE".equals(states.get(0))) {
+      throw new BusinessException(ErrorCode.FORBIDDEN, "허용되지 않은 요청입니다.");
+    }
     List<Long> versions =
         jdbc.queryForList(
             "SELECT version FROM member_contact WHERE member_id = ? FOR UPDATE",

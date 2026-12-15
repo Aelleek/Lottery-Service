@@ -68,6 +68,7 @@ class RoundMaintenanceMySqlTest extends MySqlContainerSupport {
             "recommendation_request",
             "winning_evaluation",
             "job",
+            "command_operation",
             "lotto_record",
             "oauth_account",
             "guest_credential",
@@ -107,7 +108,7 @@ class RoundMaintenanceMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("알림 계획을 완료한 뒤 보관 기간이 지난 낙첨·비회원 기록을 묶음마다 지우고, 당첨·구매 기록은 남긴다")
+  @DisplayName("알림 계획을 완료한 뒤 보관 기간이 지난 낙첨·비회원 기록을 묶음마다 지우고, 당첨·구매 기록만 남기며 추천 요청은 지운다(04 5절)")
   void closesPlanAndCleansInBatches() {
     record(member, LottoNumbers.of(1, 2, 10, 20, 30, 40), false);
     record(member, LottoNumbers.of(1, 2, 11, 21, 31, 41), false);
@@ -136,9 +137,66 @@ class RoundMaintenanceMySqlTest extends MySqlContainerSupport {
                 "SELECT COUNT(*) FROM recommendation_request WHERE subject_id = ?",
                 Long.class,
                 member))
-        .isEqualTo(1);
+        .isZero();
     clock.set(AFTER_DELAY);
     assertThat(maintenance.alertDelayedCleanup()).isZero();
+  }
+
+  @Test
+  @DisplayName("정리는 사용자가 지워 숨긴 당첨 기록도 묶음을 이어 가며 모두 실제로 지우고, 숨기지 않은 당첨 기록은 남긴다(04 5절)")
+  void cleanupDeletesHiddenRecordsInBatches() {
+    long kept = record(member, LottoNumbers.of(1, 2, 3, 4, 20, 30), false);
+    record(member, LottoNumbers.of(1, 2, 3, 4, 21, 31), false);
+    record(member, LottoNumbers.of(1, 2, 3, 4, 22, 32), false);
+    record(member, LottoNumbers.of(1, 2, 3, 4, 23, 33), false);
+    publishAndEvaluate();
+    jdbc.update(
+        "UPDATE lotto_record SET deleted_at = NOW(6), version = version + 1 WHERE id <> ?", kept);
+
+    assertThat(maintenance.cleanupRecords(1)).isZero();
+    assertThat(maintenance.closeNotificationPlans()).isEqualTo(1);
+    assertThat(maintenance.cleanupRecords(1)).isEqualTo(3);
+
+    assertThat(jdbc.queryForList("SELECT id FROM lotto_record", Long.class)).containsExactly(kept);
+  }
+
+  @Test
+  @DisplayName("5세트 중 1세트가 4등이면 그 기록만 남고 나머지 4개 기록과 요청·항목·이력은 모두 지워진다(04 5절 예)")
+  void fiveSetExample() {
+    List<LottoNumbers> sets =
+        List.of(
+            LottoNumbers.of(1, 2, 3, 4, 20, 30),
+            LottoNumbers.of(1, 2, 10, 20, 30, 40),
+            LottoNumbers.of(1, 2, 11, 21, 31, 41),
+            LottoNumbers.of(1, 2, 12, 22, 32, 42),
+            LottoNumbers.of(1, 2, 13, 23, 33, 43));
+    history(member);
+    long request = jdbc.queryForObject("SELECT MAX(id) FROM recommendation_request", Long.class);
+    long fourth = 0;
+    for (int i = 0; i < sets.size(); i++) {
+      long id = record(member, sets.get(i), false);
+      fourth = i == 0 ? id : fourth;
+      jdbc.update(
+          "INSERT INTO recommendation_item (request_id, ordinal, record_id, numbers_key)"
+              + " VALUES (?, ?, ?, ?)",
+          request,
+          i + 1,
+          id,
+          sets.get(i).key());
+    }
+    publishAndEvaluate();
+    assertThat(maintenance.closeNotificationPlans()).isEqualTo(1);
+
+    assertThat(maintenance.cleanupRecords(100)).isEqualTo(4);
+
+    assertThat(jdbc.queryForList("SELECT id FROM lotto_record", Long.class))
+        .containsExactly(fourth);
+    for (String table :
+        List.of("recommendation_item", "recommendation_request", "recommendation_seen")) {
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Long.class))
+          .as(table)
+          .isZero();
+    }
   }
 
   @Test
@@ -161,6 +219,36 @@ class RoundMaintenanceMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("회차 때문에 못 지운 기록은 결과 미게시, 정리 보류(우선), 집계 미확정 이유로 각각 한 번 알린다")
+  void alertsRoundLevelReasons() {
+    record(member, LottoNumbers.of(1, 2, 10, 20, 30, 40), false);
+    clock.set(AFTER_DELAY);
+
+    assertThat(maintenance.alertDelayedCleanup()).isEqualTo(1);
+    assertThat(lastAlertReason()).isEqualTo("RESULT_NOT_PUBLISHED");
+    assertThat(maintenance.alertDelayedCleanup()).isZero();
+    jdbc.update("UPDATE lotto_round SET cleanup_held = TRUE");
+    assertThat(maintenance.alertDelayedCleanup()).isEqualTo(1);
+    assertThat(lastAlertReason()).isEqualTo("CLEANUP_HELD");
+    assertThat(maintenance.alertDelayedCleanup()).isZero();
+    jdbc.update(
+        "UPDATE lotto_round SET cleanup_held = FALSE,"
+            + " notification_plan_closed_at = '2026-11-22 00:00:00'");
+    publishAndEvaluate();
+    jdbc.update("UPDATE usage_aggregate SET state = 'BUILDING'");
+    assertThat(maintenance.alertDelayedCleanup()).isEqualTo(1);
+    assertThat(lastAlertReason()).isEqualTo("AGGREGATE_NOT_VERIFIED");
+    assertThat(maintenance.alertDelayedCleanup()).isZero();
+  }
+
+  private String lastAlertReason() {
+    return jdbc.queryForObject(
+        "SELECT JSON_UNQUOTE(JSON_EXTRACT(payload, '$.reason')) FROM job"
+            + " WHERE job_type = 'OPERATOR_ALERT' ORDER BY id DESC LIMIT 1",
+        String.class);
+  }
+
+  @Test
   @DisplayName("회차 조건을 채웠는데 남은 기록은 미판정과 정정 보호로 나눠 알린다")
   void alertsRecordLevelReasons() {
     long protectedRecord = record(member, LottoNumbers.of(1, 2, 10, 20, 30, 40), false);
@@ -180,6 +268,38 @@ class RoundMaintenanceMySqlTest extends MySqlContainerSupport {
                 + " \"roundNo\": 1200}",
             "{\"kind\": \"CLEANUP_DELAYED\", \"count\": 1, \"reason\": \"CORRECTION_PROTECTED\","
                 + " \"roundNo\": 1200}");
+  }
+
+  @Test
+  @DisplayName("지웠지만 아직 실제로 지우지 못한 숨긴 기록은 미판정이 아니라 HIDDEN_NOT_DELETED로 알린다")
+  void alertsHiddenRecordsSeparately() {
+    long hidden = record(member, LottoNumbers.of(1, 2, 10, 20, 30, 40), false);
+    publishAndEvaluate();
+    jdbc.update(
+        "UPDATE lotto_record SET deleted_at = NOW(6), version = version + 1 WHERE id = ?", hidden);
+    liveCommandFor(hidden, member, "2027-12-31 00:00:00");
+    jdbc.update("UPDATE lotto_round SET notification_plan_closed_at = '2026-11-22 00:00:00'");
+    clock.set(AFTER_DELAY);
+
+    assertThat(maintenance.cleanupRecords(100)).isZero();
+    assertThat(maintenance.alertDelayedCleanup()).isEqualTo(1);
+    assertThat(alertPayloads())
+        .containsExactly(
+            "{\"kind\": \"CLEANUP_DELAYED\", \"count\": 1, \"reason\": \"HIDDEN_NOT_DELETED\","
+                + " \"roundNo\": 1200}");
+  }
+
+  private void liveCommandFor(long recordId, long subject, String markerExpiresAt) {
+    jdbc.update(
+        "INSERT INTO command_operation (public_id, subject_id, operation, token_id, client_key,"
+            + " request_hash, state, token_expires_at, marker_expires_at, resource_public_id)"
+            + " SELECT UUID_TO_BIN(UUID()), ?, 'CANCEL_PURCHASE', UUID_TO_BIN(UUID()),"
+            + " UUID_TO_BIN(UUID()), ?, 'SUCCEEDED', ?, ?, public_id FROM lotto_record WHERE id = ?",
+        subject,
+        new byte[32],
+        markerExpiresAt,
+        markerExpiresAt,
+        recordId);
   }
 
   private List<String> alertPayloads() {
