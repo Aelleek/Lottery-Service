@@ -938,6 +938,357 @@ paths:
           $ref: '#/components/responses/500'
         '429':
           $ref: '#/components/responses/429'
+  /me/pension/records:
+    get:
+      operationId: listPensionRecords
+      summary: 회원 본인의 연금복권 기록 조회
+      description: 회차별 최근 등록 순 20개씩(12 5절). 기본 회차는 판매 회차. 등수는 현재 게시본으로 계산한다.
+      security:
+      - MemberSession: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionRecordPage'
+        '401':
+          $ref: '#/components/responses/401'
+        '503':
+          $ref: '#/components/responses/503'
+        '403':
+          $ref: '#/components/responses/403'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
+      parameters:
+      - $ref: '#/components/parameters/round'
+      - $ref: '#/components/parameters/purchased'
+      - $ref: '#/components/parameters/cursor'
+  /me/pension/purchases:
+    post:
+      operationId: registerPensionPurchase
+      summary: 한 회차 연금복권 구매 번호 등록
+      description: 최대 50장. 전부 검증 뒤 한 번에 저장한다. 추천받은 번호면 구매 표시만 켠다. 아직 판매가 시작되지 않았거나 일정이 없는 회차는 422(12 5절).
+      security:
+      - MemberSession: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionPurchaseSuccess'
+        '202':
+          description: 진행 중인 동일 명령
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '410':
+          $ref: '#/components/responses/410'
+        '503':
+          $ref: '#/components/responses/503'
+        '403':
+          $ref: '#/components/responses/403'
+        '401':
+          $ref: '#/components/responses/401'
+        '429':
+          $ref: '#/components/responses/429'
+        '422':
+          $ref: '#/components/responses/422'
+        '409':
+          $ref: '#/components/responses/409'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CommandToken'
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PensionPurchaseInput'
+  /me/pension/records/{recordId}/cancel-purchase:
+    post:
+      operationId: cancelPensionPurchase
+      summary: 연금복권 추천 구매 표시 취소 또는 직접 기록 삭제
+      description: 추천받은 번호는 구매 표시만 끄고 직접 등록한 번호는 지운다. 추천만 받은 번호는 409(12 5절).
+      security:
+      - MemberSession: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancelSuccess'
+        '202':
+          description: 진행 중인 동일 명령 또는 비동기 접수
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '410':
+          $ref: '#/components/responses/410'
+        '503':
+          $ref: '#/components/responses/503'
+        '403':
+          $ref: '#/components/responses/403'
+        '401':
+          $ref: '#/components/responses/401'
+        '429':
+          $ref: '#/components/responses/429'
+        '404':
+          $ref: '#/components/responses/404'
+        '422':
+          $ref: '#/components/responses/422'
+        '409':
+          $ref: '#/components/responses/409'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+      parameters:
+      - $ref: '#/components/parameters/recordId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CommandToken'
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionInput'
+  /pension/recommendations:
+    post:
+      operationId: recommendPension
+      summary: 연금복권 번호 5장 추천
+      description: 회원만. SEPARATE는 장마다 따로, SET은 같은 6자리의 1~5조. 같은 회원·회차에 이미 기록이 있는 번호는 주지 않는다. 같은 요청을 다시 보내면 같은 5장, 판매 회차가 아니거나 저장 순간 마감이 지났으면 409 ROUND_CHANGED(12 4절).
+      security:
+      - MemberSession: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionRecommendationSuccess'
+        '202':
+          description: 진행 중인 동일 명령
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '410':
+          $ref: '#/components/responses/410'
+        '503':
+          $ref: '#/components/responses/503'
+        '403':
+          $ref: '#/components/responses/403'
+        '401':
+          $ref: '#/components/responses/401'
+        '429':
+          $ref: '#/components/responses/429'
+        '409':
+          $ref: '#/components/responses/409'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CommandToken'
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PensionRecommendationInput'
+  /pension/context:
+    get:
+      operationId: getPensionContext
+      summary: 연금복권 현재 회차와 추천 가능 여부
+      description: 판매 회차, 판매 마감, 추천 가능 여부, 마감 구간이면 다음 개시 시각(12 3절). 일정이 없으면 503.
+      security: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionContext'
+        '503':
+          $ref: '#/components/responses/503'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
+  /pension/rounds/{round}/result:
+    get:
+      operationId: getPensionRoundResult
+      summary: 연금복권 회차 결과와 상태 조회
+      description: 추첨 전, 추첨 뒤 결과 확인 중, 게시됨을 구분한다. 조회 실패를 낙첨이나 빈 결과로 바꾸지 않는다(12 6.3).
+      security: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionResult'
+        '503':
+          $ref: '#/components/responses/503'
+        '404':
+          $ref: '#/components/responses/404'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
+      parameters:
+      - $ref: '#/components/parameters/roundPath'
+  /pension/check:
+    post:
+      operationId: checkPensionTickets
+      summary: 저장하지 않고 연금복권 번호 결과 확인
+      description: 최대 20장. 입력 번호를 DB/로그/통계 사건에 남기지 않는다. 발표 전이면 state로 알리고 등수는 null이다(12 6.3).
+      security: []
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionCheckResult'
+        '503':
+          $ref: '#/components/responses/503'
+        '400':
+          $ref: '#/components/responses/400'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PensionCheckInput'
+  /admin/pension/rounds/{round}/results:
+    get:
+      operationId: listPensionResults
+      summary: 연금복권 회차의 게시본과 격리 행 목록
+      description: OPERATOR 이상. 승인·직접 등록에 쓸 현재 게시 버전을 함께 준다(12 6.2).
+      security:
+      - AdminSession: []
+      parameters:
+      - $ref: '#/components/parameters/roundPath'
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionAdminResults'
+        '400':
+          $ref: '#/components/responses/400'
+        '401':
+          $ref: '#/components/responses/401'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
+    post:
+      operationId: registerManualPensionResult
+      summary: 연금복권 결과 직접 등록
+      description: 결과 원천이 회차를 주지 않을 때 ADMIN이 공식 발표를 보고 등록한다. 최근 5분 재인증과 사유가 필요하다. 이미 게시됐으면 409 RESULT_ALREADY_PUBLISHED, 추첨 전이면 409 DRAW_NOT_FINISHED, 게시 버전이 다르면 409 VERSION_CONFLICT(12 6.2).
+      security:
+      - AdminSession: []
+      parameters:
+      - $ref: '#/components/parameters/roundPath'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PensionManualResultInput'
+      responses:
+        '201':
+          description: 등록하고 게시함
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionResult'
+        '400':
+          $ref: '#/components/responses/400'
+        '401':
+          $ref: '#/components/responses/401'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '409':
+          $ref: '#/components/responses/409'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
+  /admin/pension/results/{resultId}/publication:
+    post:
+      operationId: publishQuarantinedPensionResult
+      summary: 격리된 연금복권 결과 승인
+      description: ADMIN만. 현재 게시 버전이 다르면 409 VERSION_CONFLICT. 이전 게시본은 SUPERSEDED가 되고 정정 알림은 보내지 않는다(12 6.2).
+      security:
+      - AdminSession: []
+      parameters:
+      - $ref: '#/components/parameters/resultIdPath'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationInput'
+      responses:
+        '200':
+          description: 처리 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PensionResult'
+        '400':
+          $ref: '#/components/responses/400'
+        '401':
+          $ref: '#/components/responses/401'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '409':
+          $ref: '#/components/responses/409'
+        '500':
+          $ref: '#/components/responses/500'
+        '429':
+          $ref: '#/components/responses/429'
 components:
   # 재인증은 헤더 증명 없이 서버 세션의 재인증 시각으로 확인한다(03 6.3, C-31). 로그인 시작
   # /oauth2/authorization/{provider}?reauth=true로 다시 인증하고, 민감한 API는 그 시각이 5분 안인지 본다.
@@ -1197,6 +1548,8 @@ components:
             description: 410. 인증 코드가 만료됨
           - const: CONDITION_INVALID
             description: 422. 넣을 번호·뺄 번호 조건이 범위를 벗어남
+          - const: ROUND_NOT_OPEN
+            description: 422. 아직 판매가 시작되지 않았거나 일정이 없는 회차
           - const: GENERATION_BUSY
             description: 429. 같은 주체의 추천이 생성 중이거나 최소 간격 전. details.retryAt
           - const: RATE_LIMITED
@@ -1292,6 +1645,9 @@ components:
           - VERIFY_CONTACT
           - CHANGE_PREFERENCE
           - WITHDRAW
+          - REGISTER_PENSION_PURCHASE
+          - CANCEL_PENSION_PURCHASE
+          - RECOMMEND_PENSION
         round: *id006
         scheduleVersion: *id007
       required:
@@ -2107,6 +2463,8 @@ components:
       - $ref: '#/components/schemas/VerificationSuccess'
       - $ref: '#/components/schemas/PreferenceSuccess'
       - $ref: '#/components/schemas/ImportSuccess'
+      - $ref: '#/components/schemas/PensionPurchaseSuccess'
+      - $ref: '#/components/schemas/PensionRecommendationSuccess'
     SessionState:
       type: object
       additionalProperties: false
@@ -2395,6 +2753,482 @@ components:
       - notificationsFailed
       - calculationVersion
       - asOf
+    PensionManualResultInput:
+      type: object
+      additionalProperties: false
+      properties:
+        first:
+          $ref: '#/components/schemas/PensionTicket'
+        bonusDigits:
+          type: string
+          pattern: ^[0-9]{6}$
+        expectedPublicationVersion:
+          type: string
+          pattern: ^[0-9]+$
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+      required:
+      - first
+      - bonusDigits
+      - expectedPublicationVersion
+      - reason
+    PensionAdminResults:
+      type: object
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          minimum: 1
+        publicationVersion:
+          type: string
+          pattern: ^[0-9]+$
+        results:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              resultId:
+                type: string
+                format: uuid
+              revision:
+                type: integer
+                minimum: 1
+              state:
+                type: string
+                enum:
+                - VERIFIED
+                - QUARANTINED
+                - SUPERSEDED
+              source:
+                type: string
+                enum:
+                - API
+                - MANUAL
+              first:
+                $ref: '#/components/schemas/PensionTicket'
+              bonusDigits:
+                type: string
+                pattern: ^[0-9]{6}$
+              fetchedAt:
+                type: string
+                format: date-time
+              publishedAt:
+                anyOf:
+                - type: string
+                  format: date-time
+                - type: 'null'
+              apiConfirmedAt:
+                anyOf:
+                - type: string
+                  format: date-time
+                - type: 'null'
+            required:
+            - resultId
+            - revision
+            - state
+            - source
+            - first
+            - bonusDigits
+            - fetchedAt
+            - publishedAt
+            - apiConfirmedAt
+      required:
+      - round
+      - publicationVersion
+      - results
+    PensionContext:
+      type: object
+      additionalProperties: false
+      properties:
+        currentRound:
+          type: integer
+          minimum: 1
+          description: 판매 회차. 마감 뒤 다음 개시 전에는 방금 마감한 회차다.
+        salesCloseAt:
+          type: string
+          format: date-time
+        recommendationOpen:
+          type: boolean
+        nextOpenAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: 마감 구간이고 다음 회차 일정이 있으면 그 판매 개시 시각
+        serverTime:
+          type: string
+          format: date-time
+      required:
+      - currentRound
+      - salesCloseAt
+      - recommendationOpen
+      - nextOpenAt
+      - serverTime
+    PensionPurchaseInput:
+      type: object
+      additionalProperties: false
+      description: 한 회차, 1~50장. clientItemId는 요청 안에서 유일해야 한다. 같은 번호는 병합한다.
+      properties:
+        round:
+          type: integer
+          minimum: 1
+        entries:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              clientItemId:
+                type: string
+                minLength: 1
+                maxLength: 64
+              ticket:
+                $ref: '#/components/schemas/PensionTicket'
+            required:
+            - clientItemId
+            - ticket
+      required:
+      - round
+      - entries
+    PensionPurchaseSuccess:
+      type: object
+      additionalProperties: false
+      properties:
+        operationId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - SUCCEEDED
+        data:
+          type: object
+          additionalProperties: false
+          properties:
+            round:
+              type: integer
+              minimum: 1
+            items:
+              type: array
+              minItems: 1
+              maxItems: 50
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  clientItemId:
+                    type: string
+                    maxLength: 64
+                  recordId:
+                    type: string
+                    format: uuid
+                  version:
+                    type: string
+                    pattern: ^[0-9]+$
+                  outcome:
+                    type: string
+                    enum:
+                    - CREATED
+                    - CONVERTED
+                    - ALREADY_REGISTERED
+                required:
+                - clientItemId
+                - recordId
+                - version
+                - outcome
+          required:
+          - round
+          - items
+        serverTime:
+          type: string
+          format: date-time
+      required:
+      - operationId
+      - status
+      - data
+      - serverTime
+    PensionRecommendationInput:
+      type: object
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          minimum: 1
+          description: 화면이 본 판매 회차
+        mode:
+          type: string
+          enum:
+          - SEPARATE
+          - SET
+      required:
+      - round
+      - mode
+    PensionRecommendationSuccess:
+      type: object
+      additionalProperties: false
+      properties:
+        operationId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - SUCCEEDED
+        data:
+          type: object
+          additionalProperties: false
+          properties:
+            round:
+              type: integer
+              minimum: 1
+            mode:
+              type: string
+              enum:
+              - SEPARATE
+              - SET
+            tickets:
+              type: array
+              minItems: 5
+              maxItems: 5
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  recordId:
+                    type: string
+                    format: uuid
+                  ticket:
+                    $ref: '#/components/schemas/PensionTicket'
+                required:
+                - recordId
+                - ticket
+          required:
+          - round
+          - mode
+          - tickets
+        serverTime:
+          type: string
+          format: date-time
+      required:
+      - operationId
+      - status
+      - data
+      - serverTime
+    PensionRecordPage:
+      type: object
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          minimum: 1
+        resultState:
+          anyOf:
+          - $ref: '#/components/schemas/PensionResultState'
+          - type: 'null'
+        items:
+          type: array
+          minItems: 0
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              recordId:
+                type: string
+                format: uuid
+              round:
+                type: integer
+                minimum: 1
+              ticket:
+                $ref: '#/components/schemas/PensionTicket'
+              recommended:
+                type: boolean
+              purchased:
+                type: boolean
+              version:
+                type: string
+                pattern: ^[0-9]+$
+              rank:
+                anyOf:
+                - $ref: '#/components/schemas/PensionRank'
+                - type: 'null'
+            required:
+            - recordId
+            - round
+            - ticket
+            - recommended
+            - purchased
+            - version
+            - rank
+        nextCursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+        serverTime:
+          type: string
+          format: date-time
+      required:
+      - round
+      - resultState
+      - items
+      - nextCursor
+      - serverTime
+    PensionTicket:
+      type: object
+      additionalProperties: false
+      description: 연금복권 한 장. 6자리는 앞자리 0을 지키려고 문자열이다(12 1.1).
+      properties:
+        group:
+          type: integer
+          minimum: 1
+          maximum: 5
+        digits:
+          type: string
+          pattern: ^[0-9]{6}$
+      required:
+      - group
+      - digits
+    PensionRank:
+      type: string
+      description: 연금복권 등수(12 1.3). 높은 순서는 FIRST, SECOND, BONUS, THIRD~SEVENTH다.
+      enum:
+      - FIRST
+      - SECOND
+      - BONUS
+      - THIRD
+      - FOURTH
+      - FIFTH
+      - SIXTH
+      - SEVENTH
+      - NONE
+    PensionResultState:
+      type: string
+      description: BEFORE_DRAW는 추첨 전, CHECKING은 추첨 뒤 결과 확인 중, PUBLISHED는 게시됨.
+      enum:
+      - BEFORE_DRAW
+      - CHECKING
+      - PUBLISHED
+    PensionResult:
+      type: object
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          minimum: 1
+        state:
+          $ref: '#/components/schemas/PensionResultState'
+        drawAt:
+          type: string
+          format: date-time
+          description: 추첨 예정 시각
+        publishedRevision:
+          anyOf:
+          - type: integer
+            minimum: 1
+          - type: 'null'
+        first:
+          anyOf:
+          - $ref: '#/components/schemas/PensionTicket'
+          - type: 'null'
+        bonusDigits:
+          anyOf:
+          - type: string
+            pattern: ^[0-9]{6}$
+          - type: 'null'
+        source:
+          anyOf:
+          - type: string
+            enum:
+            - API
+            - MANUAL
+          - type: 'null'
+          description: 게시본 출처. 게시 전이면 null.
+        apiConfirmedAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: 직접 등록한 결과를 원천으로 확인한 시각. source=MANUAL인데 null이면 화면은 "공식 결과 확인 전"을 함께 보인다.
+        prizes:
+          type: array
+          description: 등수표(12 1.3). 1장 기준 세전 당첨금 설명이다.
+          minItems: 8
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              rank:
+                $ref: '#/components/schemas/PensionRank'
+              label:
+                type: string
+              prize:
+                type: string
+            required:
+            - rank
+            - label
+            - prize
+      required:
+      - round
+      - state
+      - drawAt
+      - publishedRevision
+      - first
+      - bonusDigits
+      - source
+      - apiConfirmedAt
+      - prizes
+    PensionCheckInput:
+      type: object
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          minimum: 1
+        tickets:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/PensionTicket'
+      required:
+      - round
+      - tickets
+    PensionCheckResult:
+      type: object
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          minimum: 1
+        state:
+          $ref: '#/components/schemas/PensionResultState'
+        items:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              ticket:
+                $ref: '#/components/schemas/PensionTicket'
+              rank:
+                anyOf:
+                - $ref: '#/components/schemas/PensionRank'
+                - type: 'null'
+            required:
+            - ticket
+            - rank
+      required:
+      - round
+      - state
+      - items
     AdminDrawResults:
       type: object
       additionalProperties: false

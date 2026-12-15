@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>연금복권</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="/js/api.js" defer></script>
+  <script src="/js/pension.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">로또 번호 기록</a>
+    <nav class="menu" aria-label="메뉴">
+      <a href="/lotto.html">로또 추천</a>
+      <a href="/records.html">내 기록</a>
+      <a href="/results.html">결과 확인</a>
+      <a href="/pension.html" aria-current="page">연금복권</a>
+      <a href="/pension-results.html">연금복권 결과</a>
+    </nav>
+    <div id="account"></div>
+  </header>
+  <main>
+    <section class="card">
+      <h1>연금복권 무작위 번호</h1>
+      <p id="round-info" class="muted">회차를 확인하는 중입니다.</p>
+      <p class="muted">무작위로 뽑은 번호입니다. 모든 번호의 당첨 확률은 같습니다.</p>
+      <fieldset class="row" id="mode">
+        <legend>방식</legend>
+        <label><input type="radio" name="mode" value="SEPARATE" checked> 따로 5장(장마다 조와 6자리)</label>
+        <label><input type="radio" name="mode" value="SET"> 세트(같은 6자리, 1~5조)</label>
+      </fieldset>
+      <div class="row">
+        <button id="recommend" type="button" disabled>5장 추천받기</button>
+      </div>
+      <div id="recommend-error" class="hidden"></div>
+      <ul id="tickets" class="plain"></ul>
+    </section>
+    <section class="card">
+      <h2>내 연금복권 기록</h2>
+      <form id="filter" class="row">
+        <label>회차 <input id="round" type="number" min="1" inputmode="numeric" placeholder="이번 회차"></label>
+        <label>보기
+          <select id="purchased">
+            <option value="">전체</option>
+            <option value="true">구매한 번호</option>
+            <option value="false">구매하지 않은 번호</option>
+          </select>
+        </label>
+        <button type="submit" class="secondary">조회</button>
+      </form>
+      <p id="page-info" class="muted"></p>
+      <div id="list-error" class="hidden"></div>
+      <ul id="records" class="plain"></ul>
+      <div class="row"><button id="more" type="button" class="secondary hidden">더 보기</button></div>
+    </section>
+    <section class="card">
+      <h2>산 번호 직접 등록</h2>
+      <form id="register" class="row">
+        <label>회차 <input id="register-round" type="number" min="1" inputmode="numeric" required></label>
+        <label>조
+          <select id="group">
+            <option value="1">1조</option>
+            <option value="2">2조</option>
+            <option value="3">3조</option>
+            <option value="4">4조</option>
+            <option value="5">5조</option>
+            <option value="ALL">1~5조 모두</option>
+          </select>
+        </label>
+        <label>6자리 <input id="digits" type="text" inputmode="numeric" maxlength="6" placeholder="예: 012345" required></label>
+        <button type="submit">등록</button>
+      </form>
+      <div id="register-result" class="hidden"></div>
+    </section>
+  </main>
+</body>
+</html>

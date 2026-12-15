@@ -75,3 +75,5 @@ ul.plain > li { padding: 8px 0; border-bottom: 1px solid var(--line); }
 .hidden { display: none; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.ball.group { width: auto; padding: 0 10px; border-radius: 1rem; background: #e7f4ea; }
+.ball.digit { border-radius: 6px; width: 1.8rem; }

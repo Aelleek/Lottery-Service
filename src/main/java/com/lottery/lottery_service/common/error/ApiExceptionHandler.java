@@ -1,9 +1,9 @@
 package com.lottery.lottery_service.common.error;
 
+import com.lottery.lottery_service.common.command.CommandInProgressException;
 import com.lottery.lottery_service.common.number.InvalidLottoNumberException;
 import com.lottery.lottery_service.common.web.RequestIdFilter;
 import com.lottery.lottery_service.common.web.SecuritySignals;
-import com.lottery.lottery_service.recommendation.CommandInProgressException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.sql.SQLException;
 import java.time.Clock;

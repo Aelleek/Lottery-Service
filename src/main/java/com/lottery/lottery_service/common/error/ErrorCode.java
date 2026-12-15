@@ -47,6 +47,8 @@ public enum ErrorCode {
   CHALLENGE_EXPIRED(HttpStatus.GONE, false),
   /** 422. 넣을 번호·뺄 번호 조건이 범위를 벗어남. */
   CONDITION_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, false),
+  /** 422. 아직 판매가 시작되지 않았거나 일정이 없는 회차(연금복권 등록, 12 5절). */
+  ROUND_NOT_OPEN(HttpStatus.UNPROCESSABLE_CONTENT, false),
   /** 429. 같은 주체의 추천이 생성 중이거나 최소 간격 전. */
   GENERATION_BUSY(HttpStatus.TOO_MANY_REQUESTS, true),
   /** 429. 자격 발급이나 인증 발송 한도 초과. */

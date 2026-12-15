@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>연금복권 결과</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="/js/api.js" defer></script>
+  <script src="/js/pension-results.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">로또 번호 기록</a>
+    <nav class="menu" aria-label="메뉴">
+      <a href="/lotto.html">로또 추천</a>
+      <a href="/records.html">내 기록</a>
+      <a href="/results.html">결과 확인</a>
+      <a href="/pension.html">연금복권</a>
+      <a href="/pension-results.html" aria-current="page">연금복권 결과</a>
+    </nav>
+    <div id="account"></div>
+  </header>
+  <main>
+    <section class="card">
+      <h1>연금복권 회차 결과</h1>
+      <form id="round-form" class="row">
+        <label>회차 <input id="round" type="number" min="1" inputmode="numeric" required></label>
+        <button type="submit" class="secondary">보기</button>
+      </form>
+      <div id="result-error" class="hidden"></div>
+      <div id="result"></div>
+    </section>
+    <section class="card">
+      <h2>번호 바로 확인</h2>
+      <p class="muted">입력한 번호는 저장하지 않습니다. 한 번에 20장까지 확인할 수 있습니다.</p>
+      <form id="check-form">
+        <div id="check-rows"></div>
+        <div class="row">
+          <button id="add-row" type="button" class="secondary">줄 더하기</button>
+          <button type="submit">확인</button>
+        </div>
+      </form>
+      <div id="check-error" class="hidden"></div>
+      <ul id="check-result" class="plain"></ul>
+    </section>
+  </main>
+</body>
+</html>

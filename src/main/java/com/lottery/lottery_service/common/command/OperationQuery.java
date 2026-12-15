@@ -5,7 +5,6 @@ import static com.lottery.lottery_service.common.db.DbValues.uuid;
 
 import com.lottery.lottery_service.common.error.BusinessException;
 import com.lottery.lottery_service.common.error.ErrorCode;
-import com.lottery.lottery_service.recommendation.CommandInProgressException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;

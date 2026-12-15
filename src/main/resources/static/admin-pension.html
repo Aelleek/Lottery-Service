@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>연금복권 관리</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="/js/api.js" defer></script>
+  <script src="/js/admin-pension.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">로또 번호 기록</a>
+    <nav class="menu" aria-label="메뉴">
+      <a href="/admin.html">관리자</a>
+      <a href="/admin-pension.html" aria-current="page">연금복권 관리</a>
+    </nav>
+    <div id="account"></div>
+  </header>
+  <main>
+    <section class="card">
+      <h1>연금복권 회차 결과</h1>
+      <p class="muted">관리자 인증은 관리자 화면에서 합니다.</p>
+      <form id="round-form" class="row">
+        <label>회차 <input id="round" type="number" min="1" inputmode="numeric" required></label>
+        <button type="submit" class="secondary">불러오기</button>
+      </form>
+      <div id="results-error" class="hidden"></div>
+      <p id="version-info" class="muted"></p>
+      <ul id="results" class="plain"></ul>
+    </section>
+    <section class="card">
+      <h2>결과 직접 등록</h2>
+      <p class="muted">결과 원천이 회차를 주지 않을 때만 씁니다. 공식 발표를 보고 두 번 넣어 같을 때만 등록합니다. 최근 5분 안에 다시 로그인해야 합니다.</p>
+      <form id="manual-form">
+        <div class="row">
+          <label>1등 조 <input id="manual-group-1" type="number" min="1" max="5" required></label>
+          <label>1등 6자리 <input id="manual-digits-1" type="text" inputmode="numeric" maxlength="6" required></label>
+          <label>보너스 6자리 <input id="manual-bonus-1" type="text" inputmode="numeric" maxlength="6" required></label>
+        </div>
+        <div class="row">
+          <label>한 번 더: 조 <input id="manual-group-2" type="number" min="1" max="5" required></label>
+          <label>6자리 <input id="manual-digits-2" type="text" inputmode="numeric" maxlength="6" required></label>
+          <label>보너스 <input id="manual-bonus-2" type="text" inputmode="numeric" maxlength="6" required></label>
+        </div>
+        <div class="row"><label>사유 <input id="manual-reason" type="text" maxlength="500" required></label></div>
+        <div class="row">
+          <a class="button secondary" href="/oauth2/authorization/google?reauth=true">다시 로그인</a>
+          <button type="submit">등록</button>
+        </div>
+      </form>
+      <div id="manual-result" class="hidden"></div>
+    </section>
+  </main>
+</body>
+</html>

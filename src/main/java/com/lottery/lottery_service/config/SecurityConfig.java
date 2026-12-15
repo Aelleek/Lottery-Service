@@ -113,6 +113,9 @@ public class SecurityConfig {
                         "/api/v1/lotto/context",
                         "/api/v1/lotto/rounds/*/result",
                         "/api/v1/lotto/check",
+                        "/api/v1/pension/context",
+                        "/api/v1/pension/rounds/*/result",
+                        "/api/v1/pension/check",
                         "/api/v1/session",
                         "/api/v1/guest-credentials")
                     .permitAll()

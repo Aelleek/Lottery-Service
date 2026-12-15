@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.lottery.lottery_service.account.GuestCredential;
 import com.lottery.lottery_service.account.GuestCredentialStore;
+import com.lottery.lottery_service.common.command.CommandInProgressException;
 import com.lottery.lottery_service.common.command.CommandOperationStore;
 import com.lottery.lottery_service.common.command.CommandTokenCodec;
 import com.lottery.lottery_service.common.command.OperationQuery;
