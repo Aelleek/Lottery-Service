@@ -189,6 +189,16 @@ class ApiExceptionHandlerTest {
   }
 
   @Test
+  @DisplayName("다시 시도할 수 없어도 풀리는 시각이 있는 429(관리자 2차 인증 잠금)에는 그 시각까지의 Retry-After를 준다")
+  void retryAfterForLockWithKnownTime() throws Exception {
+    mockMvc
+        .perform(get("/probe/locked").param("retryAt", "2026-11-07T11:15:00Z"))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(jsonPath("$.retryable").value(false))
+        .andExpect(header().string("Retry-After", "960"));
+  }
+
+  @Test
   @DisplayName("다시 시도할 수 없는 429(인증 코드 시도 초과)에는 Retry-After를 주지 않는다")
   void noRetryAfterWhenNotRetryable() throws Exception {
     mockMvc
@@ -485,6 +495,14 @@ class ApiExceptionHandlerTest {
       ErrorDetails details =
           retryAt == null ? ErrorDetails.empty() : ErrorDetails.retryAt(Instant.parse(retryAt));
       throw new BusinessException(ErrorCode.TEMPORARILY_UNAVAILABLE, "잠시 뒤 다시 시도해 주세요.", details);
+    }
+
+    @GetMapping("/probe/locked")
+    String locked(@RequestParam String retryAt) {
+      throw new BusinessException(
+          ErrorCode.ATTEMPTS_EXCEEDED,
+          "잠시 뒤 다시 시도해 주세요.",
+          ErrorDetails.retryAt(Instant.parse(retryAt)));
     }
 
     @GetMapping("/probe/version")

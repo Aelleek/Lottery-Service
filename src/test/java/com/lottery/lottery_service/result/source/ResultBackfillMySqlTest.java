@@ -150,6 +150,35 @@ class ResultBackfillMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
+  @DisplayName("결과 API가 계속 오류면 회차마다 사유를 남기고 다섯 번 뒤 멈춘다")
+  void stopsOnRepeatedErrors() throws Exception {
+    DrawSource failing =
+        new DrawSource() {
+          @Override
+          public ParsedDraw fetch(int roundNo) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public DrawResponseParser.Listing fetchAround(int roundNo) {
+            return new DrawResponseParser.Listing(List.of(), "HTTP_503");
+          }
+        };
+
+    ResultBackfill.Report report =
+        new ResultBackfill(failing, publisher, jdbc, CLOCK, Duration.ZERO).run(1, 20);
+
+    assertThat(report.calls()).isEqualTo(ResultBackfill.MAX_EMPTY_CALLS);
+    assertThat(report.failures().subList(0, 5))
+        .extracting(ResultBackfill.Failure::reason)
+        .containsOnly("HTTP_503");
+    assertThat(report.failures().subList(5, 20))
+        .extracting(ResultBackfill.Failure::reason)
+        .containsOnly("STOPPED");
+    assertThat(count("lotto_round")).isZero();
+  }
+
+  @Test
   @DisplayName("추첨일이 지금보다 뒤이거나 없는 회차는 일정 행을 만들지 않고 실패로 남긴다")
   void skipsRoundsWithoutPastDate() throws Exception {
     api.dates.put(2, "20991231");

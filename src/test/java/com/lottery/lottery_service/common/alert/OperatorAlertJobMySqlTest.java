@@ -225,6 +225,11 @@ class OperatorAlertJobMySqlTest extends MySqlContainerSupport {
         .doesNotContain("[운영자 알림]");
     assertThat(
             handler.format(
+                mapper.readTree("{\"kind\":\"RESULT_QUARANTINE_REJECTED\",\"roundNo\":1200}")))
+        .contains("[격리 기각] 1200회")
+        .doesNotContain("[운영자 알림]");
+    assertThat(
+            handler.format(
                 mapper.readTree(
                     "{\"kind\":\"MESSAGE_UNKNOWN_LONG\",\"count\":3,"
                         + "\"oldest\":\"2026-11-14T12:30:00Z\"}")))
