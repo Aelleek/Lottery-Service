@@ -1,0 +1,9 @@
+# 개인 사용 릴리스(LOTTERY_RELEASE_MODE=personal)의 가입 허용 목록(docs/11-personal-release.md 4절).
+# config/access.yml로 복사해 채운다. git에 올리지 않는다.
+# 제공자 사용자 ID는 허용 목록 밖 계정으로 로그인했을 때 거절 화면에 나오는 google:<ID>의 <ID>다.
+lottery:
+  access:
+    allowed:
+      - provider: google
+        provider-user-id: "000000000000000000000"
+        display-name: 주인

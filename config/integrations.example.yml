@@ -4,6 +4,11 @@ lottery:
   integrations:
     # 운영자 알림 Discord 웹훅 주소(D-030)
     discord-webhook-url: REPLACE_WITH_DISCORD_WEBHOOK_URL
+    # 개인 사용 릴리스의 당첨 알림 Discord 웹훅 주소(docs/11 6절). 비우면 개인 알림을 보내지 않는다.
+    personal-discord-webhook-url: REPLACE_WITH_PERSONAL_DISCORD_WEBHOOK_URL
+  # 개인 당첨 알림 메시지에 붙일 화면 주소. 비우면 붙이지 않는다.
+  personal:
+    app-url: ""
   solapi:
     base-url: https://api.solapi.com
     api-key: REPLACE_WITH_API_KEY

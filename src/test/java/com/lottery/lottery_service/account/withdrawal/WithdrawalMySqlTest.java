@@ -61,6 +61,7 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
           "member_contact",
           "consent_event",
           "command_operation",
+          "personal_notification",
           "oauth_account");
 
   private static DataSource dataSource;
@@ -86,6 +87,7 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
     for (String t :
         List.of(
             "SPRING_SESSION",
+            "personal_notification",
             "job",
             "usage_event",
             "message_budget",
@@ -151,6 +153,11 @@ class WithdrawalMySqlTest extends MySqlContainerSupport {
         "INSERT INTO consent_event (member_id, granted, policy_version, occurred_at)"
             + " VALUES (?, TRUE, 'v1', NOW(6))",
         member.memberId());
+    jdbc.update(
+        "INSERT INTO personal_notification (member_id, lottery_kind, round_no, sent_at)"
+            + " VALUES (?, 'LOTTO', ?, NOW(6))",
+        member.memberId(),
+        ROUND);
     long consent = jdbc.queryForObject("SELECT MAX(id) FROM consent_event", Long.class);
     jdbc.update(
         "INSERT INTO member_contact (member_id, address_ciphertext, key_version, verified_at,"

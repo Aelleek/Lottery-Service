@@ -40,12 +40,14 @@ out/
 # 로그 및 환경파일
 *.log
 .env
+.env.personal
 
 # config 파일
 /config/oauth-client.yml
 /config/local-db.yml
 /config/integrations.yml
 /config/secrets.yml
+/config/access.yml
 
 # AI Agent 파일
 CLAUDE.md

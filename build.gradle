@@ -119,6 +119,7 @@ dependencies {
 
   implementation 'org.springframework.boot:spring-boot-starter-flyway'
   implementation 'org.flywaydb:flyway-mysql'
+  implementation 'com.google.zxing:core:3.5.3' // 관리자 인증 앱 등록 명령의 터미널 QR(11 7절)
 
   runtimeOnly 'com.mysql:mysql-connector-j'
   testRuntimeOnly 'com.h2database:h2' // 임시 내장 DB

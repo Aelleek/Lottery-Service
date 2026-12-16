@@ -6,6 +6,7 @@ import com.lottery.lottery_service.common.job.JobRunner;
 import com.lottery.lottery_service.common.job.JobStore;
 import com.lottery.lottery_service.common.job.RecoveredJob;
 import com.lottery.lottery_service.common.web.SecuritySignals;
+import com.lottery.lottery_service.config.ReleaseMode;
 import com.lottery.lottery_service.notification.ResultSlotJobHandler;
 import com.lottery.lottery_service.notification.RoundJobPlanner;
 import com.lottery.lottery_service.notification.UnknownMessageReconciler;
@@ -68,6 +69,9 @@ public class WorkerScheduler {
   /** 보안 신호 알림 기준. 10분 동안 한 종류가 이 수를 넘으면 알린다(07 2.1절, 초기 설정값). */
   static final long SECURITY_SIGNAL_THRESHOLD = 1_000;
 
+  /** 허용 목록 밖 로그인 알림 기준. 10분 동안 이 수를 넘으면 알린다(11 4절, 초기 설정값 [미확인]). */
+  static final long LOGIN_NOT_ALLOWED_THRESHOLD = 20;
+
   private final JobRunner runner;
   private final JobStore jobs;
   private final RoundStore rounds;
@@ -86,6 +90,9 @@ public class WorkerScheduler {
   private final SecuritySignals signals;
   private final Clock clock;
   private final TransactionTemplate tx;
+
+  /** 알림톡과 인증 문자 작업(슬롯, 접수 대조, 예산)을 돌리는지. 개인 사용 릴리스에서는 끈다(11 3절). */
+  private final boolean messaging;
 
   /** 스케줄러를 만든다. */
   public WorkerScheduler(
@@ -106,7 +113,8 @@ public class WorkerScheduler {
       ExpiryWatch expiry,
       SecuritySignals signals,
       Clock clock,
-      PlatformTransactionManager transactionManager) {
+      PlatformTransactionManager transactionManager,
+      ReleaseMode mode) {
     this.runner = runner;
     this.jobs = jobs;
     this.rounds = rounds;
@@ -125,6 +133,7 @@ public class WorkerScheduler {
     this.signals = signals;
     this.clock = clock;
     this.tx = new RetryingTransactionTemplate(transactionManager);
+    this.messaging = !mode.personal();
   }
 
   /** 처리할 job을 차례로 처리한다. */
@@ -170,7 +179,9 @@ public class WorkerScheduler {
           && schedule.drawAt().isBefore(now.plus(Duration.ofDays(1)))) {
         tx.executeWithoutResult(
             status -> {
-              planner.planSlots(schedule);
+              if (messaging) {
+                planner.planSlots(schedule);
+              }
               collect.plan(schedule.roundNo(), schedule.drawAt());
             });
       }
@@ -198,6 +209,9 @@ public class WorkerScheduler {
    */
   @Scheduled(fixedDelayString = "${lottery.worker.unknown-sweep-ms:600000}")
   public void reconcileUnknownMessages() {
+    if (!messaging) {
+      return;
+    }
     tx.executeWithoutResult(status -> verifications.expireDue(MAX_EXPIRED_CHALLENGES));
     Integer stale = tx.execute(status -> verificationMessages.markStaleInFlightUnknown());
     if (stale != null && stale > 0) {
@@ -216,6 +230,9 @@ public class WorkerScheduler {
   /** 예산 80% 도달과 오래 풀리지 않은 접수 확인을 알린다. */
   @Scheduled(cron = "0 20 * * * *", zone = "Asia/Seoul")
   public void watchDelivery() {
+    if (!messaging) {
+      return;
+    }
     tx.executeWithoutResult(
         status -> {
           budget.alertUsage();
@@ -226,6 +243,9 @@ public class WorkerScheduler {
   /** 새 달 예산 행을 만든다. */
   @Scheduled(cron = "0 0 0 1 * *", zone = "Asia/Seoul")
   public void openBudgetMonth() {
+    if (!messaging) {
+      return;
+    }
     budget.openMonth();
   }
 
@@ -239,7 +259,11 @@ public class WorkerScheduler {
     Map<SecuritySignals.Kind, SecuritySignals.Summary> drained = signals.drain();
     for (Map.Entry<SecuritySignals.Kind, SecuritySignals.Summary> e : drained.entrySet()) {
       SecuritySignals.Summary summary = e.getValue();
-      if (summary.count() <= SECURITY_SIGNAL_THRESHOLD) {
+      long threshold =
+          e.getKey() == SecuritySignals.Kind.LOGIN_NOT_ALLOWED
+              ? LOGIN_NOT_ALLOWED_THRESHOLD
+              : SECURITY_SIGNAL_THRESHOLD;
+      if (summary.count() <= threshold) {
         continue;
       }
       try {

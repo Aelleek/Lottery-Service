@@ -3,12 +3,16 @@ package com.lottery.lottery_service.notification;
 import static com.lottery.lottery_service.common.db.DbValues.instant;
 import static com.lottery.lottery_service.common.db.DbValues.utc;
 
+import com.lottery.lottery_service.config.ReleaseMode;
+import com.lottery.lottery_service.notification.personal.PersonalNotificationJobHandler;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -31,11 +35,19 @@ public class NotificationPlanCloser {
 
   private final JdbcTemplate jdbc;
   private final Clock clock;
+  private final boolean personal;
 
-  /** 정리기를 만든다. */
+  /** 공개 출시 모드로 정리기를 만든다. */
   public NotificationPlanCloser(JdbcTemplate jdbc, Clock clock) {
+    this(jdbc, clock, ReleaseMode.PUBLIC);
+  }
+
+  /** 정리기를 만든다. {@code personal}이면 1~3번 대신 그 회차의 개인 알림 job이 끝났는지를 본다(11 6절). */
+  @Autowired
+  public NotificationPlanCloser(JdbcTemplate jdbc, Clock clock, ReleaseMode mode) {
     this.jdbc = jdbc;
     this.clock = clock;
+    this.personal = mode.personal();
   }
 
   /**
@@ -59,6 +71,9 @@ public class NotificationPlanCloser {
         || !"SEALED".equals(round.get("cutoff_state"))) {
       return false;
     }
+    if (personal) {
+      return personalNotificationFinished(roundNo) && unevaluated(roundNo) == 0 && close(roundNo);
+    }
     List<ResultSlot> slots =
         ResultSlotSchedule.slots(instant((LocalDateTime) round.get("draw_at")));
     Instant lastSlot = slots.get(slots.size() - 1).at();
@@ -73,7 +88,23 @@ public class NotificationPlanCloser {
                 + " AND state IN ('PENDING','IN_FLIGHT','RETRY_WAIT','UNKNOWN')",
             Long.class,
             roundNo);
-    Long unevaluated =
+    if (open != 0 || unevaluated(roundNo) != 0) {
+      return false;
+    }
+    return close(roundNo);
+  }
+
+  private boolean close(int roundNo) {
+    jdbc.update(
+        "UPDATE lotto_round SET notification_plan_closed_at = ? WHERE round_no = ?"
+            + " AND notification_plan_closed_at IS NULL",
+        utc(clock.instant()),
+        roundNo);
+    return true;
+  }
+
+  private long unevaluated(int roundNo) {
+    Long count =
         jdbc.queryForObject(
             "SELECT COUNT(*) FROM lotto_record l JOIN lotto_round r ON r.round_no = l.round_no"
                 + " JOIN actor_subject s ON s.id = l.owner_subject_id AND s.kind = 'MEMBER'"
@@ -82,15 +113,20 @@ public class NotificationPlanCloser {
                 + " AND e.result_id = r.published_result_id AND e.record_version = l.version)",
             Long.class,
             roundNo);
-    if (open != 0 || unevaluated != 0) {
-      return false;
-    }
-    jdbc.update(
-        "UPDATE lotto_round SET notification_plan_closed_at = ? WHERE round_no = ?"
-            + " AND notification_plan_closed_at IS NULL",
-        utc(now),
-        roundNo);
-    return true;
+    return count == null ? 0 : count;
+  }
+
+  /** 그 회차의 개인 알림 job이 SUCCEEDED나 DEAD로 끝났는지. */
+  private boolean personalNotificationFinished(int roundNo) {
+    Integer finished =
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM job WHERE job_type = ? AND dedupe_key = ?"
+                + " AND state IN ('SUCCEEDED','DEAD')",
+            Integer.class,
+            PersonalNotificationJobHandler.JOB,
+            PersonalNotificationJobHandler.dedupeKey(PersonalNotificationJobHandler.LOTTO, roundNo)
+                .getBytes(StandardCharsets.UTF_8));
+    return finished != null && finished > 0;
   }
 
   /** 다시 보내기 기한이 지나도록 못 보낸 결과 알림을 EXPIRED로 바꾼다. */

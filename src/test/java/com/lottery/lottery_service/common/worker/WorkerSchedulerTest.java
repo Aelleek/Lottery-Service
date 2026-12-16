@@ -5,6 +5,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.lottery.lottery_service.common.alert.ExpiryWatch;
@@ -13,6 +14,7 @@ import com.lottery.lottery_service.common.job.JobState;
 import com.lottery.lottery_service.common.job.JobStore;
 import com.lottery.lottery_service.common.job.RecoveredJob;
 import com.lottery.lottery_service.common.web.SecuritySignals;
+import com.lottery.lottery_service.config.ReleaseMode;
 import com.lottery.lottery_service.notification.RoundJobPlanner;
 import com.lottery.lottery_service.notification.UnknownMessageReconciler;
 import com.lottery.lottery_service.notification.UnknownMessageSweep;
@@ -61,6 +63,10 @@ class WorkerSchedulerTest {
   private final Clock clock = Clock.fixed(Instant.parse("2026-11-14T12:00:00Z"), ZoneOffset.UTC);
 
   private WorkerScheduler scheduler() {
+    return scheduler(ReleaseMode.PUBLIC);
+  }
+
+  private WorkerScheduler scheduler(ReleaseMode mode) {
     TransactionStatus status = new SimpleTransactionStatus();
     when(tm.getTransaction(any())).thenReturn(status);
     return new WorkerScheduler(
@@ -81,7 +87,8 @@ class WorkerSchedulerTest {
         expiry,
         signals,
         clock,
-        tm);
+        tm,
+        mode);
   }
 
   @Test
@@ -222,6 +229,28 @@ class WorkerSchedulerTest {
   }
 
   @Test
+  @DisplayName("T76: personal 모드는 결과 수집만 계획하고 알림톡 슬롯·접수 대조·예산 작업을 돌리지 않는다")
+  void personalModeSkipsMessaging() {
+    RoundSchedule near =
+        new RoundSchedule(
+            1200,
+            Instant.parse("2026-11-07T12:00:00Z"),
+            Instant.parse("2026-11-14T11:00:00Z"),
+            Instant.parse("2026-11-14T11:35:00Z"),
+            1);
+    when(rounds.calendar()).thenReturn(new RoundCalendar(List.of(near)));
+    WorkerScheduler scheduler = scheduler(ReleaseMode.PERSONAL);
+
+    scheduler.planRounds();
+    scheduler.reconcileUnknownMessages();
+    scheduler.watchDelivery();
+    scheduler.openBudgetMonth();
+
+    verify(collect).plan(1200, near.drawAt());
+    verifyNoInteractions(planner, verifications, verificationMessages, unknown, sweep, budget);
+  }
+
+  @Test
   @DisplayName("접수 대조는 기한 지난 인증 요청을 만료시키고 멈춘 인증 메시지를 넘긴 뒤 제공자 조회 제한 안의 건수로 UNKNOWN 메시지를 조회한다")
   void reconcilesUnknownMessages() {
     when(verificationMessages.markStaleInFlightUnknown()).thenReturn(2);
@@ -256,6 +285,28 @@ class WorkerSchedulerTest {
             clock.instant());
     verify(jobs, times(1)).enqueue(any(), any(), any(), any());
     org.assertj.core.api.Assertions.assertThat(signals.drain()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("허용 목록 밖 로그인은 10분 동안 20건을 넘을 때(21건부터) 알린다(11 4절)")
+  void alertsLoginNotAllowedOverTwenty() {
+    for (int i = 0; i < 20; i++) {
+      signals.record(SecuritySignals.Kind.LOGIN_NOT_ALLOWED, "/login/oauth2/code");
+    }
+    scheduler().alertSecuritySignals();
+    verify(jobs, times(0)).enqueue(any(), any(), any(), any());
+
+    for (int i = 0; i < 21; i++) {
+      signals.record(SecuritySignals.Kind.LOGIN_NOT_ALLOWED, "/login/oauth2/code");
+    }
+    scheduler().alertSecuritySignals();
+    verify(jobs)
+        .enqueue(
+            JobStore.OPERATOR_ALERT,
+            "security-signal:LOGIN_NOT_ALLOWED:2026-11-14T12:00:00Z",
+            "{\"kind\":\"SECURITY_SIGNAL\",\"signal\":\"LOGIN_NOT_ALLOWED\",\"count\":21,"
+                + "\"topPath\":\"/login/oauth2/code\"}",
+            clock.instant());
   }
 
   @Test

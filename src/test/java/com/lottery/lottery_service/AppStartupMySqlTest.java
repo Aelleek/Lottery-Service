@@ -12,7 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-/** 빈 MySQL에서 앱이 시작하면서 Flyway V1을 적용하고 새 스키마로 뜨는지 확인한다. */
+/** 빈 MySQL에서 앱이 시작하면서 Flyway V1·V2를 적용하고 새 스키마로 뜨는지 확인한다. */
 @SpringBootTest
 class AppStartupMySqlTest extends MySqlContainerSupport {
 
@@ -31,12 +31,12 @@ class AppStartupMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("앱 시작 때 V1이 적용되고 옛 테이블은 만들어지지 않는다")
+  @DisplayName("앱 시작 때 V1과 V2가 적용되고 옛 테이블은 만들어지지 않는다")
   void flywayAppliedOnStartup() {
     assertThat(
             jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE success = 1", String.class))
-        .containsExactly("1");
+        .containsExactly("1", "2");
     assertThat(
             jdbc.queryForObject(
                 "SELECT COUNT(*) FROM information_schema.tables"

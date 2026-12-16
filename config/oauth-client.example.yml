@@ -1,0 +1,17 @@
+# config/oauth-client.yml로 복사해 채운다. git에 올리지 않는다.
+# 환경 변수(GOOGLE_CLIENT_ID 등)로 넣어도 된다. personal은 구글 값이 없으면 시작하지 않는다.
+spring:
+  security:
+    oauth2:
+      client:
+        registration:
+          google:
+            client-id: REPLACE_WITH_GOOGLE_CLIENT_ID
+            client-secret: REPLACE_WITH_GOOGLE_CLIENT_SECRET
+          # 공개 출시에서만 쓴다.
+          kakao:
+            client-id: REPLACE_WITH_KAKAO_CLIENT_ID
+            client-secret: REPLACE_WITH_KAKAO_CLIENT_SECRET
+          naver:
+            client-id: REPLACE_WITH_NAVER_CLIENT_ID
+            client-secret: REPLACE_WITH_NAVER_CLIENT_SECRET

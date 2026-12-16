@@ -231,6 +231,48 @@ public class JobStore {
   }
 
   /**
+   * 처리기가 정한 시각까지 RETRY_WAIT로 둔다({@link JobStep.RetryAt}). 시도 횟수는 늘리지 않는다.
+   *
+   * @throws LeaseLostException lease를 잃었을 때
+   */
+  public void defer(JobLease lease, String errorCode, Instant retryAt, String cursorJson) {
+    Instant now = clock.instant();
+    int changed =
+        jdbc.update(
+            "UPDATE job SET state = 'RETRY_WAIT', last_error_code = ?, cursor_json = ?,"
+                + " available_at = ?, lease_token = NULL, lease_until = NULL"
+                + " WHERE id = ? AND state = 'RUNNING' AND lease_token = ? AND lease_until > ?",
+            errorCode,
+            cursorJson,
+            utc(retryAt),
+            lease.id(),
+            bytes(lease.token()),
+            utc(now));
+    requireHeld(lease, changed);
+  }
+
+  /**
+   * 처리기가 더 시도하지 않기로 한 job을 DEAD로 두고 운영자 알림 job을 등록한다({@link JobStep.Dead}).
+   *
+   * @throws LeaseLostException lease를 잃었을 때
+   */
+  public void kill(JobLease lease, String errorCode) {
+    Instant now = clock.instant();
+    int changed =
+        jdbc.update(
+            "UPDATE job SET state = 'DEAD', last_error_code = ?, finished_at = ?,"
+                + " lease_token = NULL, lease_until = NULL"
+                + " WHERE id = ? AND state = 'RUNNING' AND lease_token = ? AND lease_until > ?",
+            errorCode,
+            utc(now),
+            lease.id(),
+            bytes(lease.token()),
+            utc(now));
+    requireHeld(lease, changed);
+    enqueueDeadAlert(lease.id(), lease.type(), now);
+  }
+
+  /**
    * 처리 실패를 남긴다. 시도 횟수를 늘리고, 상한에 닿으면 DEAD로 두고 운영자 알림 job을 등록한다. 아니면 {@code retryAt}까지 RETRY_WAIT로
    * 둔다.
    *

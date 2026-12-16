@@ -10,7 +10,10 @@ import static org.mockito.Mockito.when;
 
 import com.lottery.lottery_service.account.AccountStore;
 import com.lottery.lottery_service.account.MemberLogin;
+import com.lottery.lottery_service.account.access.LoginAllowlist;
 import com.lottery.lottery_service.auth.extractor.KakaoUserInfoExtractor;
+import com.lottery.lottery_service.common.web.SecuritySignals;
+import com.lottery.lottery_service.config.ReleaseMode;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -139,7 +142,9 @@ class ReauthenticationTest {
     return new MemberOAuth2UserService(
         r -> new DefaultOAuth2User(List.of(), Map.of("id", providerUserId), "id"),
         List.of(new KakaoUserInfoExtractor()),
-        accounts);
+        accounts,
+        new LoginAllowlist(ReleaseMode.PUBLIC, List.of()),
+        new SecuritySignals());
   }
 
   private MockHttpSession pendingSession() {

@@ -15,18 +15,18 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.annotation.Profile;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 
 /**
- * 개발·테스트용 삭제 기록 저장소(D-052). 파일 끝에 한 줄씩 덧붙이고 디스크 기록을 확인({@code force})한 뒤에야 성공으로 본다. local·test
- * 프로필에서만 켜진다. 운영 저장소는 호스팅을 정할 때 고른다.
+ * 파일 삭제 기록 저장소(D-052). 파일 끝에 한 줄씩 덧붙이고 디스크 기록을 확인({@code force})한 뒤에야 성공으로 본다. local·test 프로필과 개인
+ * 사용 릴리스에서 켜진다({@link FileJournalCondition}, 11 8절). 공개 출시의 운영 저장소는 호스팅을 정할 때 고른다.
  *
  * <p>한 줄은 {@code {"scope":"MEMBER","memberPublicId":"…","requestedAt":"…"}}이다. 회원 외부 ID 밖의 개인 자료는
  * 넣지 않는다. 모르는 범위가 적힌 줄은 깨진 줄로 본다.
  */
 @Component
-@Profile({"local", "test"})
+@Conditional(FileJournalCondition.class)
 public class LocalFileDeletionJournal implements DeletionJournal, DeletionJournalReader {
 
   private static final Pattern LINE =
