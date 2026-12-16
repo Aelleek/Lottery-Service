@@ -35,6 +35,7 @@ class PersonalWorkerContextMySqlTest extends MySqlContainerSupport {
     registry.add("spring.session.jdbc.initialize-schema", () -> "never");
     registry.add("lottery.worker.enabled", () -> "true");
     registry.add("lottery.release-mode", () -> "personal");
+    registry.add("lottery.pension-api.base-url", () -> "http://127.0.0.1:9");
     registry.add("lottery.deletion-journal.path", () -> "./build/personal-worker/journal.jsonl");
     registry.add("lottery.access.allowed[0].provider", () -> "google");
     registry.add("lottery.access.allowed[0].provider-user-id", () -> "104400000000000000001");
@@ -45,7 +46,7 @@ class PersonalWorkerContextMySqlTest extends MySqlContainerSupport {
   }
 
   @Test
-  @DisplayName("personal에 워커를 켜면 주기 작업 빈이 만들어지고 매일 정리·회차 봉인·job 실행이 등록된다")
+  @DisplayName("personal에 워커를 켜면 주기 작업 빈이 만들어지고 매일 정리·회차 봉인·job 실행·연금복권 회차 계획이 등록된다")
   void registersScheduledWork() {
     assertThat(context.getBeansOfType(WorkerScheduler.class)).hasSize(1);
     List<String> tasks =
@@ -57,6 +58,8 @@ class PersonalWorkerContextMySqlTest extends MySqlContainerSupport {
     assertThat(tasks)
         .anyMatch(t -> t.endsWith("WorkerScheduler.dailyHousekeeping"))
         .anyMatch(t -> t.endsWith("WorkerScheduler.sealRounds"))
-        .anyMatch(t -> t.endsWith("WorkerScheduler.runJobs"));
+        .anyMatch(t -> t.endsWith("WorkerScheduler.runJobs"))
+        .anyMatch(t -> t.endsWith("PensionScheduler.planNextRound"))
+        .anyMatch(t -> t.endsWith("PensionScheduler.planCollection"));
   }
 }
